@@ -1,120 +1,82 @@
-# Picode + Herdr
+# Picode
 
-**Herdr gives your coding agents a place to run. Picode gives those agents a way to work together.** Together, they turn a set of independent [Pi](https://github.com/earendil-works/pi-coding-agent) sessions into a coordinated team: a Picode coordinator assigns work, Herdr launches and manages worker panes, and the workers report back through durable Picode mailboxes.
+**Run a team of [Pi](https://github.com/earendil-works/pi-coding-agent) coding agents without merging their sessions.** Ask one coordinator to investigate work, delegate implementation, and verify the result. Workers keep their own conversation history and report back through durable mailboxes instead of relying on terminal output.
 
-Picode is designed to work **fully with [Herdr](https://herdr.dev/)**. Herdr handles the live runtime—workspaces, tabs, panes, agent status, and session recovery. Picode handles team coordination—roles, task messages, reply tracking, papercut reports, and handoffs. Each tool has a distinct job; together they let you delegate across agents without losing the work or the conversation.
-
-**Start here:** [Install Herdr](https://herdr.dev/docs/install/) · [Install Picode](#install) · [How the integration works](#how-picode-and-herdr-work-together)
-
-## The relationship: Herdr runs the team; Picode coordinates it
-
-|                                          | Herdr                                                                                                    | Picode                                                                                                                     |
-| ---------------------------------------- | -------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------- |
-| **Owns**                                 | Agent runtime and terminal layout: workspaces, tabs, panes, process/session lifecycle, and agent status. | Cross-agent collaboration: identities and roles, durable messages, reply obligations, papercut reports, and task handoffs. |
-| **When the coordinator delegates**       | Creates or reuses a worker pane, launches Pi, and keeps the worker visible and manageable.               | Chooses the worker role, sends its task, tracks the reply, and preserves coordination state across restarts.               |
-| **When a worker finishes or gets stuck** | Reports pane/agent lifecycle and exposes the worker's terminal and session.                              | Records the worker's report and handoff; lets the coordinator inspect or recover the work.                                 |
-
-Herdr is not a replacement for Picode's mailboxes, and Picode is not a terminal multiplexer. Herdr controls **where and when agents run**; Picode controls **how they communicate and coordinate**. Worker panes remain ordinary Herdr-managed Pi sessions, with their own session histories and Picode identities.
+[Install](#install) · [Quick start](#quick-start) · [How it works](#how-picode-and-herdr-work-together) · [Contributing](CONTRIBUTING.md)
 
 ## What you get
 
-- A hands-on coordinator that handles routine work directly, delegates implementation by default, and can take over a task on request.
-- Workers launched into Herdr panes, automatically assigned roles such as `builder`, `reviewer`, or `explorer`.
-- Durable Picode messages with correlated replies, so a worker's response is not just transient terminal text.
-- Herdr-aware pane and tab management: reuse workers, open tabs when a tab is full, inspect pane output, and clean up stale panes.
-- Shared papercut reporting for tool, harness, and setup friction, plus worker handoff notes for continuation.
-- A human CLI and slash commands for monitoring and steering the team.
+- **A hands-on coordinator.** It reads, searches, and runs checks directly, delegates coding by default, and can take over when you say “you do this.”
+- **Tracked replies.** A worker going idle doesn't mean it answered. Picode tracks which tasks still need a reply, even across restarts.
+- **Visible, resumable workers.** [Herdr](https://herdr.dev/) runs workers in panes you can inspect. Picode can reuse a worker or resume a stopped session with its handoff and context.
+- **Local by default.** Coordination state lives in `.picode/`; no message broker is required. Slash commands and the [CLI](#human-monitoring-and-steering) let you see what's still in flight.
 
 ## Install
 
-For the full, supported Picode + Herdr workflow, install both tools and the Pi integration:
+Use Node.js 22.19 or newer, [install Herdr](https://herdr.dev/docs/install/), and configure a model provider in [Pi](https://github.com/earendil-works/pi-coding-agent). Install Pi with `npm install -g @earendil-works/pi-coding-agent` if you don't have it yet. Then run:
 
-1. **Install Herdr** using the [official installation guide](https://herdr.dev/docs/install/). On macOS or Linux:
-   ```bash
-   curl -fsSL https://herdr.dev/install.sh | sh
-   ```
-   Windows instructions and other installation methods are in the [Herdr install docs](https://herdr.dev/docs/install/).
-2. **Install Pi** and make sure an LLM provider is configured:
-   ```bash
-   npm install -g @earendil-works/pi-coding-agent
-   ```
-   Pi supports providers including [OpenRouter](https://openrouter.ai/), Anthropic, OpenAI, Google, and local Ollama models. For example, configure an OpenRouter key with `export OPENROUTER_API_KEY=sk-or-...`.
-3. **Install Herdr's Pi integration.** It reports Pi session identity and lifecycle to Herdr, and allows Herdr to restore Pi sessions after a Herdr server restart:
-   ```bash
-   herdr integration install pi
-   ```
-   See Herdr's [Pi integration documentation](https://herdr.dev/docs/integrations/).
-4. **Install Picode into Pi:**
-   ```bash
-   pi install git:github.com/ktappdev/picode@main
-   ```
-5. **Start Herdr**, open a pane in your project, and start the coordinator there. Use `picode coordinator` if you set up the optional shortcut below, or `pi --picode-id coordinator` otherwise. The coordinator can now use Herdr to start and manage its worker panes. See [Quick start](#quick-start).
+```bash
+herdr integration install pi
+pi install git:github.com/ktappdev/picode@main
+```
 
-**Requirements:** Node.js 20 or newer and a configured LLM provider. Docker is only needed for the optional Restate backend. Herdr is required for automatic coordinator-managed worker orchestration; without Herdr, Picode's messaging protocol and manual worker workflows are still available, but Herdr pane/tab tools and automatic spawning are not.
+Picode installs into Pi directly from GitHub. Herdr is required for the coordinator and automatic worker management. For messaging between manually started workers, see [Runtime notes](#runtime-notes).
+
+## Quick start
+
+Open a Herdr pane in the repo you want to work on and start the coordinator:
+
+```bash
+pi --picode-id coordinator
+```
+
+Try one of these requests:
+
+- **“Check what changed on this branch.”** The coordinator inspects the repo itself.
+- **“Fix the invoice rounding bug and verify it.”** The coordinator scopes the change, delegates implementation to a worker, and checks the result.
+- **“You fix the invoice rounding bug yourself.”** The coordinator takes over the implementation and verification.
+
+You don't need to start workers yourself. Use `/picode-status` to see outstanding replies and `/picode-list` to see the team.
+
+Picode is opt-in. Use `--picode-id`, the coordinator shorthand `--picode`, or resume a session that already has a Picode identity. Sessions in the same working directory share coordination data under `.picode/`.
 
 ### Optional: `picode` shell shortcut
 
-Picode does not edit your shell configuration or create aliases automatically. To type `picode coordinator` instead of `pi --picode-id coordinator`, add a shortcut to your shell profile.
-
-For Bash or Zsh, add this line to `~/.bashrc` or `~/.zshrc`:
+To run `picode coordinator` instead of `pi --picode-id coordinator`, add this alias to your Bash or Zsh profile:
 
 ```bash
 alias picode='pi --picode-id'
 ```
 
-Then reopen the terminal (or reload the profile with `source ~/.bashrc` / `source ~/.zshrc`). For PowerShell, add this function to the profile shown by `$PROFILE`:
+For PowerShell, add this function to `$PROFILE`:
 
 ```powershell
 function picode { pi --picode-id @args }
 ```
 
-Without the shortcut, use the full `pi --picode-id <name>` command shown in the examples.
-
-## Quick start
-
-Run Pi inside a Herdr pane. Start one session as the coordinator:
-
-```bash
-picode coordinator
-# Without the optional shell shortcut: pi --picode-id coordinator
-```
-
-Describe the work to the coordinator. It handles routine steps itself and delegates when a worker adds value. Workers are launched as separate Pi sessions in Herdr-managed panes, with a Picode identity and role. You do not need to manually open a terminal for each worker.
-
-To start a worker manually instead, open another Herdr pane in the same project and give it its own identity:
-
-```bash
-picode builder
-# Without the optional shell shortcut: pi --picode-id builder
-```
-
-Other examples include `reviewer`, `explorer`, and `visionary` (the latter needs a multimodal model). Names such as `builder-1` and `reviewer-a` inherit their role from the prefix; other names become generic workers.
-
-Picode is opt-in: a Pi session becomes a picode only when started with `--picode-id` (or resumed from a session that already has a Picode identity). All Picode sessions in the same working directory share coordination data under `.picode/`.
+Open a new shell to use the shortcut.
 
 ## How Picode and Herdr work together
 
-1. **You start a coordinator in Herdr.** Picode detects the Herdr pane identity and enables its Herdr-aware coordinator tools.
-2. **The coordinator dispatches a task.** Picode selects a role and creates a durable task message; its `spawn_worker` tool asks Herdr to reuse a suitable pane or create a worker pane, then launches Pi with the worker's Picode identity.
-3. **Herdr manages the running worker.** It owns the pane and session lifecycle. Picode labels the pane with the worker's role, tracks relevant worker panes, and can react to pane-exit events.
-4. **The worker reports through Picode.** The worker sends its result to the coordinator using `picode_send` / `picode_finish`. Messages, outstanding replies, papercut reports, and handoff notes live in the project’s Picode data—not in Herdr’s terminal output.
-5. **The coordinator follows up.** It can check Herdr pane status/output, reuse or revive a worker when appropriate, and clean up stale worker panes. Picode's durable state lets coordination survive individual Pi turns and process restarts.
+**Herdr runs the agents; Picode coordinates them.** Herdr manages panes, tabs, and Pi processes. Picode manages identities, roles, task messages, and replies.
 
-This division is important: **Herdr's agent status is not the same as a Picode reply.** A pane can be idle or done without having sent its required message. Picode tracks the reply obligation separately and can inspect the Herdr pane when a worker goes silent.
+1. The coordinator finds an available worker or uses `spawn_worker` to start one in Herdr.
+2. It dispatches work with `picode_send` and requests a reply. The worker sees the task in its own Pi session.
+3. The worker reports back with `picode_finish`, which saves a handoff and sends the final reply. The coordinator checks the result and can reuse, revive, or clean up the worker.
 
-By default, Picode stores mailboxes and coordination state in local files under `.picode/`; it needs no message broker. The optional Restate backend can wake stopped picodes, while Herdr continues to manage their agent panes. The protocol (Postbox) is specified in [THREAD-MODEL.md](THREAD-MODEL.md).
+Pane status and reply status are separate: an idle worker may still owe a reply. See [the message model](#the-message-model) and [storage backends](#storage-backends) for how Picode keeps track.
 
 ### Runtime notes
 
-Picode detects Herdr automatically when Pi runs inside a Herdr-managed pane. Set `PICODE_RUNTIME=herdr` if you want startup to fail unless that Herdr context is present; the default is `auto`. Picode remains useful outside Herdr for messaging and manually started workers, but **automatic worker spawning, pane/tab operations, pane inspection, and Herdr lifecycle events require Herdr**.
+Picode detects Herdr automatically. Set `PICODE_RUNTIME=herdr` to require it for a worker session. The coordinator already requires Herdr.
 
-To try Picode without installing it, use Pi's extension option:
+For manual messaging, start a worker with `pi --picode-id builder` in the same working directory as its peers. Without Herdr, these workers can still send and receive messages, but automatic spawning and pane tools aren't available.
+
+To try a worker without installing Picode, use Pi's extension option:
 
 ```bash
 pi -e git:github.com/ktappdev/picode@main --picode-id my-picode
 ```
-
-The extension does nothing to a session that has not opted in with a Picode identity.
 
 ## The message model
 
@@ -275,7 +237,7 @@ Role names match by prefix, so `builder` applies to `builder-1` and `builder-a`.
 
 ## Customizing prompts
 
-Each role's system prompt ships as a bundled default in `src/core/system-prompt.ts`. You can extend or replace a role's prompt with a markdown file in your project. No code changes and no reinstall needed.
+Role defaults live in [`src/prompts/`](src/prompts/). You can extend or replace a role's prompt with a Markdown file in your project without changing the extension.
 
 Create `.picode/prompts/<role>.md` at your project root (the git repo root, or the cwd if you are not in a repo):
 
@@ -360,7 +322,7 @@ Existing per-picode `journal.md` files are left untouched as **legacy work archi
 
 Active Picode sessions write a local trace to `.picode/cache-diagnostics/`. It records prompt-component and request-body fingerprints plus provider usage counters (input, cache-read, cache-write, and reported cost), never prompt text, message text, tool descriptions, or worker notes. Traces are bounded to about 1 MB per picode.
 
-When provider usage indicates a cache miss larger than Pi's 1,024-token noise floor, Picode warns whether its prompt changed since the previous request (for example, the worker digest) or stayed unchanged. A changed fingerprint is a correlation, not proof of provider causation; an unchanged Picode prompt points toward cache retention, session/model changes, or another extension. Traces mark whether the preceding cache request was an assistant response or Pi's cache warmer, including the warm request's reported cost when available. The warning includes the trace path for follow-up.
+When provider usage indicates a cache miss larger than Pi's 1,024-token noise floor, Picode warns whether its prompt changed since the previous request or stayed unchanged. A changed fingerprint is a correlation, not proof of provider causation; an unchanged Picode prompt points toward cache retention, session/model changes, or another extension. Traces mark whether the preceding cache request was an assistant response or Pi's cache warmer, including the warm request's reported cost when available. The warning includes the trace path for follow-up.
 
 On Pi versions with structured system-prompt sections, Picode stores its thread rules as a transcript-backed section so custom-message-triggered turns retain the same rules. Older Pi versions keep the existing per-run prompt override behavior.
 
@@ -448,14 +410,15 @@ This backend has a real operational footprint. Three things need to be running:
 Then start pi pointed at it:
 
 ```bash
-picode coordinator --picode-storage restate --picode-storage-url http://localhost:8080
+pi --picode-id coordinator --picode-storage restate --picode-storage-url http://localhost:8080
 ```
 
 Known limitations versus the local backend: `watchInbox` polls every two seconds instead of getting an instant `fs.watch` notification (cold-start delivery at session start is unaffected either way). A future-dated envelope's delayed self-check cannot be un-armed once scheduled, since Restate has no public "cancel a delayed send" API. It no-ops if the envelope was already drained by the time it fires. The `bin/picode-cli.mjs` human monitoring CLI only ever reads the local filesystem layout, so it will not see threads running against the Restate backend.
 
 ## CLI flags
 
-- `--picode-id <id>`: stable identity for this picode, for example `coordinator` or `worker-a`. This is also the opt-in trigger. Omit it and the extension does nothing.
+- `--picode-id <id>`: opt into Picode with a stable identity such as `coordinator` or `worker-a`.
+- `--picode`: shorthand for `--picode-id coordinator`.
 - `--picode-role <role>`: role label, targetable via `picode_send to="role:<role>"`. Optional. Auto-detected from the id (exact match or prefix: `builder-1` becomes `builder`).
 - `--picode-parent <id>`: parent picode id, the escalation target. Optional. Auto-defaults to `coordinator` for non-coordinator threads.
 - `--picode-journal <value>` and `--picode-journal-model <model>`: deprecated compatibility flags, accepted but ignored. Use explicit papercut reporting instead.
@@ -475,37 +438,14 @@ There is no waiting state. Debts and barriers are durable records rather than st
 
 ## Herdr integration details
 
-- **Pane labels:** Picode labels its Herdr panes with the worker role and emoji, such as `🧭 coordinator`, `🔨 builder`, `🔍 explorer`, or `🛡️ reviewer`. The Pi terminal title also shows the role and working directory.
+- **Pane labels:** Picode labels its Herdr panes with a `📬 picode` badge and the role, such as `📬 picode ⚪ coordinator` or `📬 picode 🔴 builder`. The Pi terminal title also shows the role and working directory.
 - **Pane and tab lifecycle:** `spawn_worker` uses Herdr to find/reuse a suitable pane, choose an adaptive split, launch Pi, and wait for it to become ready. When the tab is full, the coordinator can create another Herdr tab. Picode also provides pane inspection, pane reads, cleanup, and controlled revival tools.
 - **Status and events:** Picode uses Herdr's pane/workspace identity and event API to scope operations and notice tracked worker pane exits. Herdr's own Pi integration reports Pi session identity and lifecycle so Herdr can restore and identify sessions.
 - **Install both pieces:** Install Picode in Pi, then install Herdr's Pi integration with `herdr integration install pi`. See the [Herdr integration docs](https://herdr.dev/docs/integrations/) and the [Herdr agent automation guide](https://herdr.dev/docs/agent-automation/).
 
-## Developing picode
+## Contributing
 
-If you are hacking on the extension itself, you have both a local checkout at `/Users/kentaylor/developer/picode/` and a globally installed version at `~/.pi/agent/git/github.com/ktappdev/picode/`. Running pi inside the local checkout auto-loads both extensions and fails with a `Tool "X" conflicts` error.
-
-Workaround: spawn test workers in a directory that is not a picode project:
-
-```bash
-mkdir -p /tmp/picode-cwd
-cd /tmp/picode-cwd
-picode builder-test
-```
-
-The worker has full access to picode tools (from the installed version) and can `cd /Users/kentaylor/developer/picode && <command>` to operate on the source tree. The local auto-load never fires because there is no `package.json` in `/tmp/picode-cwd`.
-
-The same applies to the coordinator. Keep it in `/tmp/picode-cwd` or another non-picode directory while developing.
-
-## Tests
-
-```bash
-npm run test:unit         # ~120 cases, milliseconds, no API cost, deterministic logic
-npm run test:e2e          # ~10 cases, minutes, real model calls, tool discovery and process boundaries
-npm run test:e2e:restate  # ~6 cases, needs Docker, no API cost, RestateAdapter against a real restate-server
-npm test                  # test:unit + test:e2e
-```
-
-Three tiers, deliberately. `test:unit` drives the extension's own tool, command, inbox, and adapter logic directly against a stubbed pi (no subprocess), covering targeting, correlation, dedup, and error handling. `test:e2e` spawns a real pi process per case and is kept small, because each test there earns its place by proving something only a live model or a real subprocess boundary can. `test:e2e:restate` is separate because it needs Docker rather than API credits. See [TESTING.md](TESTING.md) before adding a new test.
+Try a local checkout, run the checks, or report a reproducible bug. Start with [CONTRIBUTING.md](CONTRIBUTING.md) for setup and pull request guidance, [AGENTS.md](AGENTS.md) for the source map, and [TESTING.md](TESTING.md) for test guidelines.
 
 ## License
 
