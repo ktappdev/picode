@@ -448,9 +448,8 @@ export function registerLifecycle(pi: ExtensionAPI, store: PicodeStore, inbox: I
       }
     }
 
-    // Current-task widget: workers only (§ — coordinator routes, doesn't
-    // have a single task). Use onInject hook so every drained envelope
-    // updates the widget with the first line of the most recent request body.
+    // Current-task widget: workers only. Use onInject to display the first
+    // line of the most recent request.
     if (store.role !== "coordinator") {
       inbox.onInject = (parts: Injection[], injectCtx: ExtensionContext) => {
         const taskParts = parts.filter(p => /^\[(request|reply\+request) from /.test(p.text));
@@ -484,10 +483,9 @@ export function registerLifecycle(pi: ExtensionAPI, store: PicodeStore, inbox: I
       setHerdrPaneLabel(store);
     }
 
-    // Read-only roles keep inspection tools but cannot modify files. Runner
-    // still needs bash for long-lived processes; coordinator does not.
+    // The coordinator keeps the session's configured tools for direct work.
+    // Delegating implementation by default is a role rule, not a tool restriction.
     const READ_ONLY_ROLES = new Set([
-      "coordinator",
       "reviewer",
       "scout",
       "bug-hunter",
@@ -497,9 +495,7 @@ export function registerLifecycle(pi: ExtensionAPI, store: PicodeStore, inbox: I
     ]);
     if (READ_ONLY_ROLES.has(store.role)) {
       const DENIED = new Set(["write", "edit", "picode_run"]);
-      if (store.role === "coordinator") DENIED.add("bash");
-      const filtered = pi.getActiveTools().filter(name => !DENIED.has(name));
-      pi.setActiveTools(filtered);
+      pi.setActiveTools(pi.getActiveTools().filter(name => !DENIED.has(name)));
     }
     // Defer initial drain to next tick — calling the send API synchronously
     // from session_start deadlocks turn scheduling.

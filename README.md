@@ -18,7 +18,7 @@ Herdr is not a replacement for Picode's mailboxes, and Picode is not a terminal 
 
 ## What you get
 
-- A Herdr-managed coordinator that delegates work without writing project files itself.
+- A hands-on coordinator that handles routine work directly, delegates implementation by default, and can take over a task on request.
 - Workers launched into Herdr panes, automatically assigned roles such as `builder`, `reviewer`, or `explorer`.
 - Durable Picode messages with correlated replies, so a worker's response is not just transient terminal text.
 - Herdr-aware pane and tab management: reuse workers, open tabs when a tab is full, inspect pane output, and clean up stale panes.
@@ -79,7 +79,7 @@ picode coordinator
 # Without the optional shell shortcut: pi --picode-id coordinator
 ```
 
-The coordinator is the command center. Describe the work; it delegates to workers through Picode and Herdr. Workers are launched as separate Pi sessions in Herdr-managed panes, with a Picode identity and role. You do not need to manually open a terminal for each worker.
+Describe the work to the coordinator. It handles routine steps itself and delegates when a worker adds value. Workers are launched as separate Pi sessions in Herdr-managed panes, with a Picode identity and role. You do not need to manually open a terminal for each worker.
 
 To start a worker manually instead, open another Herdr pane in the same project and give it its own identity:
 
@@ -188,7 +188,7 @@ Each picode has a role that shapes its system prompt. The role is auto-detected 
 
 | Role                 | Subtype | Description                                                                                                                                                                           |
 | -------------------- | ------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `coordinator`        | -       | Directs workers, delegates tasks, keeps project context. Cannot write, edit, or run bash. Reads known file paths directly; delegates searches to scout.                               |
+| `coordinator`        | -       | Handles routine work directly, delegates code implementation by default, and implements personally when asked.                                                                        |
 | `builder`            | Worker  | Implements code changes, edits files, runs type checks.                                                                                                                               |
 | `reviewer`           | Worker  | Reviews diffs, audits for bugs, security, and quality. Read-only.                                                                                                                     |
 | `scout` / `explorer` | Worker  | Explores the codebase, finds files, answers architecture questions. Read-only. Summarizes findings instead of dumping raw output.                                                     |
@@ -212,14 +212,17 @@ If a worker goes silent (no `picode_send` reply within about 10 minutes), the co
 
 When a picode has the `coordinator` role (auto-detected from the name `coordinator`):
 
-- **Write, edit, and bash are disabled.** The coordinator cannot run shell commands or modify files. Quick targeted lookups are `read` calls on known file paths. Anything deeper — searches, multi-file exploration, git operations, herdr commands — goes through workers via `spawn_worker` or `picode_send`.
+- **Routine work stays with the coordinator.** File reads, repository searches, diff inspection, focused checks, and straightforward authorized pushes or PRs do not need a worker.
+- **Code implementation is delegated by default.** The coordinator scopes the work and verifies the result. Larger tasks can be split among workers when that helps.
+- **Say “you do this” to take over a task.** The coordinator handles the core work itself, including edits and verification, and may enlist workers for narrow support unless you say otherwise. This applies only to the task at hand.
+- **The coordinator is not read-only.** It keeps the session's configured tools, including editing and shell tools when available. Delegation is a behavior rule, not a permission boundary.
 - **Herdr-native orchestration.** The coordinator uses Herdr to create and reuse worker panes, open tabs when needed, inspect output and lifecycle, and clean up stale workers. Picode handles roles, task messages, reply obligations, and handoffs; Herdr handles the live agent runtime. See [How Picode and Herdr work together](#how-picode-and-herdr-work-together).
 - **Reuses panes.** It checks existing panes first and reuses idle or done workers instead of spawning duplicates.
 - **Adaptive layout.** Workers split in the direction that keeps new panes close to square. Grid-aware splitting avoids tall stacks. Empty panes are claimed instead of splitting. The coordinator stays at 50 percent on the left and the worker area fills the right half.
 - **Structured dispatch.** Tasks go out as Objective, Context, Constraints, Action Steps, Deliverables, and Prerequisites.
 - **Revivable workers.** Worker prompts carry a **Recent workers** digest: the last few workers, the directories each one actually touched (derived from its saved session, not self-reported), whether it is still live, and what it left unverified. When new work lands in territory a stopped worker already mapped, the coordinator can bring that same agent back on duty with `revive_closed_session(picode_id, task)` — full tools, its handoff note, its mailbox, and its own conversation context intact — instead of starting a fresh worker cold. It is deliberately harder to reach for than `spawn_worker`: a task is required, and the result reports how stale the revived context is (`context_age_minutes`, `head_moved_since_exit`), because a worker resuming an outdated view of the tree will edit confidently and wrongly. One at a time, never in parallel.
 - **Worker handoff notes.** Workers close an assigned task with `picode_finish` rather than a plain "done" send: one call records a durable handoff (what landed, what was left unverified) and sends the final report. The note lives at `.picode/picodes/<id>/handoff.json` and is written by the worker, never the coordinator — it knows what actually happened, whereas the coordinator only knows what it asked for. A worker whose pane was killed leaves no note, and still appears in the ledger.
-- **Self-improving.** When the coordinator finds a gap in its own rules, it writes the fix to a per-project prompt override file.
+- **Project preferences.** Ask the coordinator to save a durable role preference in a per-project prompt override.
 
 ## Worker models
 
@@ -307,7 +310,7 @@ Your custom prompt content here...
 - Empty files are ignored, so you get the bundled default.
 - Unknown roles fall back to `worker.md`.
 - Prompts are loaded once at startup. Restart the picode after editing.
-- When a coordinator discovers a gap in its rules during operation, it writes to these override files rather than to the extension source. Those changes survive reinstalls and are safe to commit to your project.
+- Save durable project-specific role preferences in these override files rather than changing the extension source. Review existing coordinator overrides if they still enforce the old read-only or delegation-first behavior.
 
 Sample overrides to copy live in [`examples/prompts/`](examples/prompts/).
 

@@ -9,7 +9,7 @@
 - Picode-based multi-agent coordination (coordinator + worker roles)
 - Durable per-picode mailboxes with envelope message model
 - Explicit shared Markdown papercut journal with operator resolution
-- Read-only coordinator mode with auto-spawned workers
+- Hands-on coordinator mode with auto-spawned workers and operator-directed takeover
 - Pluggable storage backends (local filesystem, Restate)
 - Per-project prompt overrides with global/project worker model configuration
 
@@ -257,7 +257,7 @@ If `npm run test:unit` prints all tests green and then hangs, check for inherite
 
 - **No secrets in prompts** — system-prompt.ts is user-facing
 - **No shell injection** — sanitize any user input passed to bash commands
-- **No file writes in coordinator mode** — coordinator tools are read-only by design
+- **Coordinator delegation is policy, not a permission boundary** — the coordinator keeps its configured tools; it delegates code implementation by default and can edit directly on operator takeover. Restricted worker roles still have their existing tool filters.
 - **Picode IDs are user-controlled** — validate format, prevent directory traversal
 
 ## Extension Points

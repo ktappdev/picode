@@ -13,7 +13,9 @@ All notable changes to picode are documented here. Format follows [Keep a Change
 
 ### Changed
 
-- **Hypa removed from prompts and docs.** Picode no longer assumes Hypa compression tools: the coordinator's quick-lookup contract is now `read` on known paths (searches go to scout), the scout prompt drops the "Hypa first" rule in favor of lean bash + compact summaries, and the README no longer advertises the extension (its listed install repo was already a 404).
+- **Hands-on coordinator.** The coordinator keeps its configured tools for direct inspection, verification, and routine Git/GitHub work. It delegates code implementation by default, but an operator can say “you do this” to have it implement and verify the task personally. Worker tool restrictions are unchanged.
+
+- **Hypa removed from prompts and docs.** Picode no longer assumes Hypa compression tools: the scout prompt drops the "Hypa first" rule in favor of lean bash + compact summaries, and the README no longer advertises the extension (its listed install repo was already a 404).
 
 - **Work journaling replaced by a papercut journal.** Coordinators and workers review their session context at the end of each work run and explicitly report actionable tool, harness, and setup friction before their final response/report through `picode_journal` into shared `.picode/issues.md`; repeat open issues accumulate evidence. Operators mark issues solved with `/picode-journal solve PC-001 [note]`, the monitoring CLI, or a Markdown checkbox. No automatic summaries, model forks, or compaction; old work journals remain read-only archives and obsolete model/cadence settings are ignored. CLI and MCP share the same atomic, cross-process-safe file storage, independently of the coordination backend.
 
