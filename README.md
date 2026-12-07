@@ -447,6 +447,14 @@ There is no waiting state. Debts and barriers are durable records rather than st
 - **Status and events:** Picode uses Herdr's pane/workspace identity and event API to scope operations and notice tracked worker pane exits. Herdr's own Pi integration reports Pi session identity and lifecycle so Herdr can restore and identify sessions.
 - **Install both pieces:** Install Picode in Pi, then install Herdr's Pi integration with `herdr integration install pi`. See the [Herdr integration docs](https://herdr.dev/docs/integrations/) and the [Herdr agent automation guide](https://herdr.dev/docs/agent-automation/).
 
+## Project secrets
+
+On macOS, a coordinator can ask for any named project secret (for example, “Ask me to save `DEPLOY_TOKEN` for this checkout”). Picode opens a masked input in Pi and saves the value in macOS Keychain, scoped to the canonical directory where the coordinator was started. Start in the checkout root to reuse the same credentials next time. This requires the macOS Swift command-line tools.
+
+- The coordinator calls `picode_secret` with `action: { type: "request", reason: "…" }`. Use `replace: true` inside the request action to replace an existing value. Use `action: { type: "remove" }` to remove it with operator confirmation.
+- For a command that accepts a secret on stdin, the coordinator calls `picode_secret` with `action: { type: "run", command: "…", args: [...] }`. A worker can propose the command, but the coordinator runs it and sends back the result. The command receives the secret on stdin; its stdout and stderr are discarded, and Picode reports only its exit status. There is no reusable grant or raw-secret tool for workers.
+- Only use commands you trust. The recipient can still copy or forward the secret; Picode is not a sandbox for programs or other processes under your macOS account.
+
 ## Rex integration details
 
 - **Rex workspaces:** A Rex session is the Picode workspace boundary. Rex windows show up as Picode tabs and blocks as panes. Keep IDs opaque and use the ones returned by Picode tools.

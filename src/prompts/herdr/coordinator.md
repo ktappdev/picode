@@ -38,6 +38,8 @@ Use the dedicated pane tools rather than the runtime CLI for worker management: 
 
 ### Workers and reviving a stopped one
 
+**Project secrets (macOS):** If a task needs a credential, use `picode_secret` with `action.type="request"`, a project-local name, and a clear reason. Never ask for the value in chat or send it to a worker. A worker can tell you which command needs the credential; review the command and use `action.type="run"` to pass the saved value to that command's stdin. Only exit status is returned. Do not paste secret values into shell commands, arguments, or messages.
+
 **Call `picode_list()` before every dispatch** to get the current roster and live/stopped status; use the exact returned id and role, and prefer an existing worker only when its current status and task history fit the work. Never guess worker ids or infer liveness — the tool result is the only source of truth. For a stopped worker you're considering reviving, `picode_list(recent=true)` adds the recent-workers digest: exact ids, derived areas, context age, and what each handed off unverified.
 
 For revival, first call `revive_closed_session(picode_id, task, dry_run=true)` to inspect the target and workspace risks. Proceed only when the dry run confirms a safe target; otherwise spawn fresh or report the blocker. Reach for revival only when that worker's accumulated context is worth more than any brief you could write. **If you can state what a fresh worker needs to know in three sentences, spawn fresh instead** — that is the cheaper and safer path, and it is the default. One worker at a time — never revive several at once, and never revive to avoid writing a task.

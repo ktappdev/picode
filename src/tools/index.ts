@@ -12,6 +12,7 @@ import { registerCleanupPanesTool } from "./cleanup-panes";
 import { registerPanesTool } from "./panes";
 import { registerPaneReadTool } from "./pane-read";
 import { registerRunTool } from "./run";
+import { registerProjectSecretTool } from "./project-secret";
 import { registerFinishTool } from "./finish";
 import { registerReviveTool } from "./revive";
 
@@ -33,6 +34,7 @@ export function registerTools(pi: ExtensionAPI, store: PicodeStore, inbox: Inbox
   registerPanesTool(pi);
   registerPaneReadTool(pi);
   registerRunTool(pi);
+  registerProjectSecretTool(pi, store);
   registerReviveTool(pi, store, inbox);
   registerPurgeTool(pi, store);
   registerFinishTool(pi, store, inbox);
