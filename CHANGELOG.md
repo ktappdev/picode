@@ -2,6 +2,12 @@
 
 All notable changes to picode are documented here. Format follows [Keep a Changelog](https://keepachangelog.com/).
 
+## [0.8.0] — 2026-12-07
+
+### Added
+
+- **Project secrets:** On macOS, coordinators can collect named secrets through a masked Pi prompt, save them to Keychain for the current checkout, and pass them to a trusted command on stdin without displaying the value or command output. Verified in Rex.
+
 ## [0.7.1] — 2026-12-07
 
 ### Fixed
