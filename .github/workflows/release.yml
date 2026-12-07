@@ -1,5 +1,5 @@
-# Publish on every v* tag: `picode` to npmjs (primary — anonymous
-# installs). Only the free suites run here (unit + MCP + typecheck + lint)
+# Publish on every v* tag: `@kentaylorappdev/picode` to npmjs.
+# Only the free suites run here (unit + MCP + typecheck + lint)
 # — the e2e suites need a model API key and real spend, so they stay
 # local/manual.
 #
@@ -51,7 +51,7 @@ jobs:
 
       # Trusted publishing: npm mints its own credential from the runner's
       # OIDC identity — nothing to store, nothing for EOTP to block.
-      - name: Publish picode to npmjs (OIDC)
+      - name: Publish @kentaylorappdev/picode to npmjs (OIDC)
         run: |
           npm install -g npm@latest
           npm publish --registry https://registry.npmjs.org --access public

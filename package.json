@@ -1,5 +1,5 @@
 {
-  "name": "picode",
+  "name": "@kentaylorappdev/picode",
   "version": "0.6.0",
   "description": "Cross-picode communication extension for pi coding agent — independent threads that coordinate work, share state, and converse without losing context",
   "license": "MIT",
@@ -11,7 +11,7 @@
   ],
   "repository": {
     "type": "git",
-    "url": "https://github.com/ktappdev/picode.git"
+    "url": "git+https://github.com/ktappdev/picode.git"
   },
   "files": [
     "src",
