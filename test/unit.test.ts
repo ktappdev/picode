@@ -461,6 +461,7 @@ const HERDR_ENV_KEYS = [
   "HERDR_PANE_ID",
   "HERDR_TAB_ID",
   "HERDR_SOCKET_PATH",
+  "REX_BLOCK",
   "PICODE_RUNTIME",
 ] as const;
 let savedHerdrEnv: Record<string, string | undefined> = {};
@@ -4564,12 +4565,9 @@ describe("system-prompt: picode_send contract is in every worker template", () =
       assert.match(coordinator, /Do NOT use `wait=true` per send for parallel work/, name);
     }
   });
-  it("herdr coordinator prompt is Herdr-scoped", () => {
-    // The coordinator prompt names only Herdr's environment; no removed
-    // runtime's prose may reappear in it.
-    assert.match(coordinatorHerdr, /HERDR_PANE_ID/);
+  it("the shared coordinator prompt scopes pane tools to Herdr or Rex", () => {
+    assert.match(coordinatorHerdr, /current Herdr workspace or Rex session/);
     assert.doesNotMatch(coordinatorHerdr, /TUIOS_SESSION/);
-    assert.match(coordinatorHerdr, /Pane Management \(Herdr\)/);
     assert.match(coordinatorHerdr, /tab_full=true/);
   });
 });

@@ -21,9 +21,11 @@ import {
   quietCallRenderer,
   quietToolResult,
   tabLabelMap,
+  toolJson,
 } from "./shared";
 import type { PicodeStore } from "../core/types";
 import { trackPane } from "../herdr/listener";
+import { getRexRuntime, isRexId, waitForRexWorker, type RexRuntime } from "../runtime/rex";
 
 /** Worker role labels (same pattern as cleanup-panes.ts). Used to identify
  *  dead worker panes — labeled but no agent — that findEmptyPane should
@@ -107,7 +109,7 @@ export function resolveThinking(
   return resolveThinkingFromConfigs(role, config.project, config.global) ?? null;
 }
 
-export function buildWorkerLaunchCommand(options: {
+export function buildWorkerLaunchArgs(options: {
   picodeId: string;
   role: string;
   model: string | null;
@@ -117,16 +119,22 @@ export function buildWorkerLaunchCommand(options: {
    *  revive_closed_session so the resumed session is told its context may be
    *  stale rather than silently trusting an old view of the tree. */
   revivedAt?: string;
-}): string {
+}): string[] {
   const parts = ["pi"];
-  if (options.model) parts.push(`--model ${shellQuote(options.model)}`);
-  if (options.theme) parts.push(`--theme ${shellQuote(options.theme)}`);
+  if (options.model) parts.push("--model", options.model);
+  if (options.theme) parts.push("--theme", options.theme);
   const thinking = resolveThinking(options.role);
-  if (thinking) parts.push(`--thinking ${thinking}`);
-  if (options.sessionFile) parts.push(`--session ${shellQuote(options.sessionFile)}`);
-  if (options.revivedAt) parts.push(`--picode-revived ${shellQuote(options.revivedAt)}`);
-  parts.push(`--picode-id ${shellQuote(options.picodeId)}`);
-  return parts.join(" ");
+  if (thinking) parts.push("--thinking", thinking);
+  if (options.sessionFile) parts.push("--session", options.sessionFile);
+  if (options.revivedAt) parts.push("--picode-revived", options.revivedAt);
+  parts.push("--picode-id", options.picodeId);
+  return parts;
+}
+
+export function buildWorkerLaunchCommand(options: Parameters<typeof buildWorkerLaunchArgs>[0]) {
+  return buildWorkerLaunchArgs(options)
+    .map((arg, index) => (index % 2 ? arg : index ? shellQuote(arg) : arg))
+    .join(" ");
 }
 
 interface SplitTarget {
@@ -572,6 +580,150 @@ export async function pollWorkerRegistration(
   }
 }
 
+export function rexWorkerTab(snapshot: ReturnType<RexRuntime["snapshot"]>, requested?: string) {
+  const id = requested || snapshot.current.tab_id;
+  const tab = isRexId(id, "window")
+    ? snapshot.tabs.find(candidate => candidate.tab_id === id)
+    : undefined;
+  if (!tab) throw new Error("Use an exact tab ID in the current Rex session from picode_panes().");
+  if (isProtectedTabLabel(tab.label) || (!tab.managed && id !== snapshot.current.tab_id)) {
+    throw new Error(
+      "That Rex tab is user-owned. Use the coordinator tab or create one with picode_tab_create().",
+    );
+  }
+  return id;
+}
+
+export function rexWorkerTarget(
+  rex: RexRuntime,
+  snapshot: ReturnType<RexRuntime["snapshot"]>,
+  role: string,
+  tabId: string,
+) {
+  const hasRoom = (id: string) => {
+    const rect = snapshot.rectMap.get(id);
+    return !!rect && rect.width >= MIN_PANE_RATIO && rect.height >= MIN_PANE_RATIO;
+  };
+  const panes = snapshot.panes.map(pane =>
+    hasRoom(pane.pane_id) ? pane : { ...pane, agent_status: undefined },
+  );
+  const target = getSplitTarget(rex.paneId, rex.workspaceId, role, tabId, { ...snapshot, panes });
+  if (!target || !hasRoom(target.paneId)) return null;
+  const pane = snapshot.panes.find(candidate => candidate.pane_id === target.paneId);
+  if (
+    !pane?.terminal_id ||
+    (target.paneId !== rex.paneId && pane.owner?.kind !== "worker" && pane.owner?.kind !== "root")
+  )
+    return null;
+  return target;
+}
+
+export function rexTabFull(tabId: string, paneCount: number) {
+  return toolJson({
+    ok: false,
+    tab_full: true,
+    tab_id: tabId,
+    pane_count: paneCount,
+    message:
+      "No eligible Rex pane has room to split. Call picode_tab_create() and retry in its tab.",
+  });
+}
+
+async function spawnRexWorker(
+  rex: RexRuntime,
+  store: PicodeStore,
+  params: {
+    role: string;
+    tab?: string;
+    direction?: "right" | "down";
+    reuse?: boolean;
+    model?: string;
+    theme?: string;
+  },
+  signal?: AbortSignal,
+) {
+  const roleError = validateRole(params.role);
+  if (roleError) return err(`invalid role: ${roleError}`);
+  try {
+    const threads = await store.listPcodes();
+    // No await between this snapshot and split: another tool call may have
+    // reserved an ID by starting a pane but not yet registered in storage.
+    const snap = rex.snapshot();
+    const tabId = rexWorkerTab(snap, params.tab);
+    const paneCount = countPanesInTab(snap.panes, rex.workspaceId, tabId);
+    const model = resolveModel(params.role, params.model);
+    const theme = resolveTheme(params.theme);
+    const details = {
+      role: params.role,
+      model: model || "(pi default)",
+      theme: theme || "(none)",
+      tab_id: tabId,
+    };
+    if (params.reuse !== false) {
+      const existing = snap.panes.find(
+        pane =>
+          pane.tab_id === tabId &&
+          pane.owner?.kind === "worker" &&
+          pane.owner.picodeId === params.role,
+      );
+      const live = threads.find(
+        thread =>
+          thread.id === params.role &&
+          thread.status === "running" &&
+          ["idle", "open", "done"].includes(thread.state),
+      );
+      if (existing && live) {
+        try {
+          const current = rex.process(existing.pane_id);
+          if (
+            current.pid === live.pid &&
+            ["idle", "done"].includes(rex.status(existing.pane_id, current.pid))
+          ) {
+            return toolJson({
+              ok: true,
+              pane_id: existing.pane_id,
+              reused: true,
+              ...details,
+              ...(paneCount >= 4 ? { tab_near_full: true, pane_count: paneCount } : {}),
+            });
+          }
+        } catch {
+          /* a disappearing pane is not reusable */
+        }
+      }
+    }
+    const used = new Set(threads.map(thread => thread.id));
+    for (const pane of snap.panes) if (pane.owner?.kind === "worker") used.add(pane.owner.picodeId);
+    let id = params.role;
+    for (let suffix = 1; used.has(id); suffix++) id = `${params.role}-${suffix}`;
+    const target = rexWorkerTarget(rex, snap, params.role, tabId);
+    if (!target) return rexTabFull(tabId, paneCount);
+    const direction = params.direction || target.direction;
+    const newPaneId = rex.split(
+      target.paneId,
+      direction,
+      rex.cwd,
+      false,
+      buildWorkerLaunchArgs({ picodeId: id, role: id, model, theme }),
+      { kind: "worker", picodeId: id },
+    );
+    const warning = await waitForRexWorker(rex, newPaneId, store, id, signal);
+    return toolJson({
+      ...details,
+      ok: true,
+      pane_id: newPaneId,
+      role: id,
+      direction,
+      reused: false,
+      ...(target.paneId !== rex.paneId ? { split_from: target.paneId } : {}),
+      ...(paneCount >= 3 ? { tab_near_full: true, pane_count: paneCount + 1 } : {}),
+      ...(warning ? { warning } : {}),
+    });
+  } catch (error) {
+    return err(`Rex spawn failed: ${String(error)}`);
+  }
+}
+
 export function registerSpawnTool(pi: ExtensionAPI, store: PicodeStore) {
   pi.registerTool({
     name: "spawn_worker",
@@ -579,7 +731,7 @@ export function registerSpawnTool(pi: ExtensionAPI, store: PicodeStore) {
     description:
       "Spawn a new worker pane in one call: splits the current pane, names it, launches pi with the right model/theme, and waits for it to be ready.",
     promptSnippet:
-      "Spawn a new worker pane in one call: split, name, launch pi, wait for idle (coordinator only).",
+      "Spawn a new worker pane in one call: split, name, launch pi, check readiness (coordinator only).",
     parameters: Type.Object({
       role: Type.String({
         description: "Worker role / picode-id (e.g. 'builder', 'visionary', 'scout', 'worker-1')",
@@ -618,6 +770,9 @@ export function registerSpawnTool(pi: ExtensionAPI, store: PicodeStore) {
       if (store.role !== "coordinator") {
         return err("spawn_worker is coordinator-only — send work to your coordinator instead.");
       }
+
+      const rex = getRexRuntime(pi);
+      if (rex) return spawnRexWorker(rex, store, params, _signal);
 
       const paneId = process.env.HERDR_PANE_ID;
       const workspaceId = process.env.HERDR_WORKSPACE_ID;

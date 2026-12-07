@@ -51,6 +51,10 @@ export function err(text: string) {
   };
 }
 
+export function toolJson<Details>(details: Details) {
+  return { content: [{ type: "text" as const, text: JSON.stringify(details) }], details };
+}
+
 /** Strip emoji prefix from label to get the role name.
  *  Labels may have emoji prefix like "🔨 builder" — take the last word. */
 export function extractRole(label: string): string {

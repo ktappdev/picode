@@ -28,6 +28,7 @@ import {
 } from "./herdr/listener";
 import { execSync } from "node:child_process";
 import { detectRuntime, type RuntimeKind } from "./runtime/detect";
+import { RexRuntime, setRexRuntime } from "./runtime/rex";
 import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -158,12 +159,14 @@ export function registerLifecycle(pi: ExtensionAPI, store: PicodeStore, inbox: I
   let active = false;
   let stopHerdrListener: HerdrListenerHandle | null = null;
   let runtimeKind: RuntimeKind = "none";
-  const trackedPaneCount = () => getTrackedPaneCount();
+  let rex: RexRuntime | undefined;
+  let stopRexListener: (() => void) | undefined;
+  const trackedPaneCount = () => rex?.trackedPaneCount ?? getTrackedPaneCount();
   let sitRepTimer: NodeJS.Timeout | null = null;
   const cacheDiagnostics = registerCacheDiagnostics(pi, store, () => active);
 
   // --- Periodic sit-rep, bounded (core/sitrep.ts) -------------------------
-  // Armed only for a coordinator running inside herdr. The timer stops itself
+  // Armed only for a coordinator with an active terminal runtime. The timer stops itself
   // once consecutive checks stop finding news, and restarts on real activity.
   let sitRepEligible = false;
   let sitRepCtx: ExtensionContext | null = null;
@@ -340,8 +343,12 @@ export function registerLifecycle(pi: ExtensionAPI, store: PicodeStore, inbox: I
       runtimeKind = detectRuntime();
       if (store.role === "coordinator" && runtimeKind === "none") {
         throw new Error(
-          "Coordinator must run inside Herdr. Set PICODE_RUNTIME=herdr to select it.",
+          "Coordinator must run inside Herdr or Rex. Set PICODE_RUNTIME=herdr or rex to select a runtime explicitly.",
         );
+      }
+      if (runtimeKind === "rex") {
+        rex = new RexRuntime(ctx.cwd);
+        setRexRuntime(pi, rex);
       }
     } catch (error) {
       ctx.ui.notify(`Picode runtime: ${String(error)}`, "error");
@@ -388,7 +395,16 @@ export function registerLifecycle(pi: ExtensionAPI, store: PicodeStore, inbox: I
     if (store.role === "coordinator" && runtimeKind === "herdr" && process.env.HERDR_WORKSPACE_ID) {
       stopHerdrListener = startHerdrListener(inbox, ctx, process.env.HERDR_WORKSPACE_ID);
       setListenerHandle(stopHerdrListener);
-
+    }
+    if (store.role === "coordinator" && rex) {
+      try {
+        rex.startupCleanup();
+      } catch {
+        /* unavailable session is not safe to clean */
+      }
+      stopRexListener = rex.watch(text => inbox.inject([{ text, urgency: "high" }], ctx));
+    }
+    if (stopHerdrListener || stopRexListener) {
       // Start periodic sit-rep timer — wakes the coordinator to check worker
       // health and stale barriers. Only fires when the coordinator is idle
       // (done/open state), not during active work, compaction, or suspend. A
@@ -481,6 +497,12 @@ export function registerLifecycle(pi: ExtensionAPI, store: PicodeStore, inbox: I
     }
     if (runtimeKind === "herdr") {
       setHerdrPaneLabel(store);
+    } else if (rex) {
+      try {
+        rex.renameSelf(`📬 picode ${roleEmoji(store.role)} ${store.picodeId}`);
+      } catch (error) {
+        console.log(`[picode] Failed to set Rex pane label: ${String(error)}`);
+      }
     }
 
     // The coordinator keeps the session's configured tools for direct work.
@@ -545,6 +567,10 @@ export function registerLifecycle(pi: ExtensionAPI, store: PicodeStore, inbox: I
       stopHerdrListener = null;
       setListenerHandle(null);
     }
+    stopRexListener?.();
+    stopRexListener = undefined;
+    rex = undefined;
+    setRexRuntime(pi);
     if (active) await store.shutdown(event.reason);
   });
 

@@ -45,9 +45,8 @@ function loadPromptFile(filename: string): string {
   return readFileSync(filePath, "utf-8").trim();
 }
 
-/** The coordinator prompt. src/prompts/herdr/coordinator.md is the only
- *  coordinator prompt; a standalone ("none") session emits the same rules so
- *  prompt-build never depends on the environment. */
+/** The coordinator prompt is shared by all runtimes. Its historical path is
+ *  retained; prompt builds never depend on the runtime environment. */
 const COORDINATOR_PROMPT_FILE = join("herdr", "coordinator.md");
 
 function coordinatorRules(): string {

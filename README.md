@@ -2,29 +2,33 @@
 
 **Run a team of [Pi](https://github.com/earendil-works/pi-coding-agent) coding agents without merging their sessions.** Ask one coordinator to investigate work, delegate implementation, and verify the result. Workers keep their own conversation history and report back through durable mailboxes instead of relying on terminal output.
 
-[Install](#install) · [Quick start](#quick-start) · [How it works](#how-picode-and-herdr-work-together) · [Contributing](CONTRIBUTING.md)
+[Install](#install) · [Quick start](#quick-start) · [How it works](#how-picode-and-the-terminal-runtime-work-together) · [Contributing](CONTRIBUTING.md)
 
 ## What you get
 
 - **A hands-on coordinator.** It reads, searches, and runs checks directly, delegates coding by default, and can take over when you say “you do this.”
 - **Tracked replies.** A worker going idle doesn't mean it answered. Picode tracks which tasks still need a reply, even across restarts.
-- **Visible, resumable workers.** [Herdr](https://herdr.dev/) runs workers in panes you can inspect. Picode can reuse a worker or resume a stopped session with its handoff and context.
+- **Visible, resumable workers.** [Herdr](https://herdr.dev/) or [Rex](https://www.superlogical.com/rex) runs workers in panes you can inspect. Picode can reuse a worker or resume a stopped session with its handoff and context.
 - **Local by default.** Coordination state lives in `.picode/`; no message broker is required. Slash commands and the [CLI](#human-monitoring-and-steering) let you see what's still in flight.
 
 ## Install
 
-Use Node.js 22.19 or newer, [install Herdr](https://herdr.dev/docs/install/), and configure a model provider in [Pi](https://github.com/earendil-works/pi-coding-agent). Install Pi with `npm install -g @earendil-works/pi-coding-agent` if you don't have it yet. Then run:
+Use Node.js 22.19 or newer and configure a model provider in [Pi](https://github.com/earendil-works/pi-coding-agent). Install Pi with `npm install -g @earendil-works/pi-coding-agent` if you don't have it yet. Then run:
 
 ```bash
-herdr integration install pi
 pi install git:github.com/ktappdev/picode@main
 ```
 
-Picode installs into Pi directly from GitHub. Herdr is required for the coordinator and automatic worker management. For messaging between manually started workers, see [Runtime notes](#runtime-notes).
+Choose a terminal runtime for the coordinator:
+
+- **Herdr:** [Install Herdr](https://herdr.dev/docs/install/) and run `herdr integration install pi`.
+- **Rex:** [Install Rex](https://www.superlogical.com/rex/docs/installation) and make sure its `rex` CLI is on `PATH`. Use Pi 1.7.0 or newer for native worker status. No separate Pi integration install is needed.
+
+For messaging between manually started workers without either runtime, see [Runtime notes](#runtime-notes).
 
 ## Quick start
 
-Open a Herdr pane in the repo you want to work on and start the coordinator:
+Open a Herdr or Rex pane in the repo you want to work on and start the coordinator:
 
 ```bash
 pi --picode-id coordinator
@@ -56,11 +60,11 @@ function picode { pi --picode-id @args }
 
 Open a new shell to use the shortcut.
 
-## How Picode and Herdr work together
+## How Picode and the terminal runtime work together
 
-**Herdr runs the agents; Picode coordinates them.** Herdr manages panes, tabs, and Pi processes. Picode manages identities, roles, task messages, and replies.
+**Herdr or Rex runs the agents; Picode coordinates them.** The terminal runtime manages panes, tabs, and Pi processes. Picode manages identities, roles, task messages, and replies.
 
-1. The coordinator finds an available worker or uses `spawn_worker` to start one in Herdr.
+1. The coordinator finds an available worker or uses `spawn_worker` to start one in the same runtime.
 2. It dispatches work with `picode_send` and requests a reply. The worker sees the task in its own Pi session.
 3. The worker reports back with `picode_finish`, which saves a handoff and sends the final reply. The coordinator checks the result and can reuse, revive, or clean up the worker.
 
@@ -68,9 +72,9 @@ Pane status and reply status are separate: an idle worker may still owe a reply.
 
 ### Runtime notes
 
-Picode detects Herdr automatically. Set `PICODE_RUNTIME=herdr` to require it for a worker session. The coordinator already requires Herdr.
+Picode detects Herdr or Rex automatically. Set `PICODE_RUNTIME=herdr` or `PICODE_RUNTIME=rex` to select explicitly, especially if both terminal identities are present. A coordinator manages only its own Herdr workspace or Rex session. It uses the same Picode tools in either runtime.
 
-For manual messaging, start a worker with `pi --picode-id builder` in the same working directory as its peers. Without Herdr, these workers can still send and receive messages, but automatic spawning and pane tools aren't available.
+For manual messaging, start a worker with `pi --picode-id builder` in the same working directory as its peers. Without either runtime, these workers can still send and receive messages, but automatic spawning and pane tools aren't available.
 
 To try a worker without installing Picode, use Pi's extension option:
 
@@ -178,9 +182,9 @@ When a picode has the `coordinator` role (auto-detected from the name `coordinat
 - **Code implementation is delegated by default.** The coordinator scopes the work and verifies the result. Larger tasks can be split among workers when that helps.
 - **Say “you do this” to take over a task.** The coordinator handles the core work itself, including edits and verification, and may enlist workers for narrow support unless you say otherwise. This applies only to the task at hand.
 - **The coordinator is not read-only.** It keeps the session's configured tools, including editing and shell tools when available. Delegation is a behavior rule, not a permission boundary.
-- **Herdr-native orchestration.** The coordinator uses Herdr to create and reuse worker panes, open tabs when needed, inspect output and lifecycle, and clean up stale workers. Picode handles roles, task messages, reply obligations, and handoffs; Herdr handles the live agent runtime. See [How Picode and Herdr work together](#how-picode-and-herdr-work-together).
+- **Terminal-native orchestration.** The coordinator uses Herdr or Rex to create and reuse worker panes, open tabs when needed, inspect output and lifecycle, and clean up stale workers. See [How Picode and the terminal runtime work together](#how-picode-and-the-terminal-runtime-work-together).
 - **Reuses panes.** It checks existing panes first and reuses idle or done workers instead of spawning duplicates.
-- **Adaptive layout.** Workers split in the direction that keeps new panes close to square. Grid-aware splitting avoids tall stacks. Empty panes are claimed instead of splitting. The coordinator stays at 50 percent on the left and the worker area fills the right half.
+- **Adaptive layout.** Workers prefer splitting existing worker panes rather than shrinking the coordinator. When the tab has no suitable split target, the coordinator opens a new worker tab.
 - **Structured dispatch.** Tasks go out as Objective, Context, Constraints, Action Steps, Deliverables, and Prerequisites.
 - **Revivable workers.** Worker prompts carry a **Recent workers** digest: the last few workers, the directories each one actually touched (derived from its saved session, not self-reported), whether it is still live, and what it left unverified. When new work lands in territory a stopped worker already mapped, the coordinator can bring that same agent back on duty with `revive_closed_session(picode_id, task)` — full tools, its handoff note, its mailbox, and its own conversation context intact — instead of starting a fresh worker cold. It is deliberately harder to reach for than `spawn_worker`: a task is required, and the result reports how stale the revived context is (`context_age_minutes`, `head_moved_since_exit`), because a worker resuming an outdated view of the tree will edit confidently and wrongly. One at a time, never in parallel.
 - **Worker handoff notes.** Workers close an assigned task with `picode_finish` rather than a plain "done" send: one call records a durable handoff (what landed, what was left unverified) and sends the final report. The note lives at `.picode/picodes/<id>/handoff.json` and is written by the worker, never the coordinator — it knows what actually happened, whereas the coordinator only knows what it asked for. A worker whose pane was killed leaves no note, and still appears in the ledger.
@@ -442,6 +446,12 @@ There is no waiting state. Debts and barriers are durable records rather than st
 - **Pane and tab lifecycle:** `spawn_worker` uses Herdr to find/reuse a suitable pane, choose an adaptive split, launch Pi, and wait for it to become ready. When the tab is full, the coordinator can create another Herdr tab. Picode also provides pane inspection, pane reads, cleanup, and controlled revival tools.
 - **Status and events:** Picode uses Herdr's pane/workspace identity and event API to scope operations and notice tracked worker pane exits. Herdr's own Pi integration reports Pi session identity and lifecycle so Herdr can restore and identify sessions.
 - **Install both pieces:** Install Picode in Pi, then install Herdr's Pi integration with `herdr integration install pi`. See the [Herdr integration docs](https://herdr.dev/docs/integrations/) and the [Herdr agent automation guide](https://herdr.dev/docs/agent-automation/).
+
+## Rex integration details
+
+- **Rex workspaces:** A Rex session is the Picode workspace boundary. Rex windows show up as Picode tabs and blocks as panes. Keep IDs opaque and use the ones returned by Picode tools.
+- **Worker lifecycle:** Picode uses Pi's native Rex program status, confirms fresh worker registration before dispatch, and listens for tracked process exits and pane closes. Stopped workers can be revived explicitly with `revive_closed_session`. Automatic restoration of Picode workers after a Rex server restart is not supported.
+- **Safe cleanup:** Picode only closes Rex resources it created in this session and never touches tabs marked `don't close`. Use `picode_tab_create` for a dedicated worker tab. Running or blocked workers and unowned panes prevent tab closure.
 
 ## Contributing
 

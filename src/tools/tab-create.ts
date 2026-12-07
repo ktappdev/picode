@@ -1,7 +1,8 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { execSync } from "child_process";
-import { err, shellQuote } from "./shared";
+import { err, shellQuote, toolJson } from "./shared";
+import { getRexRuntime } from "../runtime/rex";
 import type { PicodeStore } from "../core/types";
 
 function herdr(args: string): string {
@@ -34,12 +35,13 @@ export function registerTabCreateTool(pi: ExtensionAPI, store: PicodeStore) {
     name: "picode_tab_create",
     label: "Create Tab",
     description:
-      "Open a new Herdr tab in the current workspace for spawning workers when the current tab is full. Returns tab_id and root_pane_id. The root pane is empty — spawn workers into it with spawn_worker(tab=<tab_id>).",
-    promptSnippet: "Open a new Herdr tab for worker spawning when the current tab is full.",
+      "Open a new tab in the current workspace for spawning workers when the current tab is full. Returns tab_id and root_pane_id. The root pane is empty — spawn workers into it with spawn_worker(tab=<tab_id>).",
+    promptSnippet: "Open a new tab for worker spawning when the current tab is full.",
     parameters: Type.Object({
       label: Type.Optional(
         Type.String({
-          description: "Tab label (e.g. 'frontend', 'workers-2'). Default: herdr assigns.",
+          description:
+            "Tab label (e.g. 'frontend', 'workers-2'). Default: assigned by the runtime.",
         }),
       ),
       cwd: Type.Optional(
@@ -60,8 +62,9 @@ export function registerTabCreateTool(pi: ExtensionAPI, store: PicodeStore) {
         );
       }
 
+      const rex = getRexRuntime(pi);
       const workspaceId = process.env.HERDR_WORKSPACE_ID;
-      if (!workspaceId) {
+      if (!rex && !workspaceId) {
         return err("HERDR_WORKSPACE_ID not set — picode_tab_create only works inside Herdr panes.");
       }
 
@@ -70,6 +73,14 @@ export function registerTabCreateTool(pi: ExtensionAPI, store: PicodeStore) {
         const labelErr = validateLabel(label);
         if (labelErr) {
           return err(`invalid label: ${labelErr}`);
+        }
+      }
+
+      if (rex) {
+        try {
+          return toolJson(rex.createTab(label, params.cwd || rex.cwd, params.focus === true));
+        } catch (error) {
+          return err(`Rex tab creation failed: ${String(error)}`);
         }
       }
 

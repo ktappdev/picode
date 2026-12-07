@@ -10,6 +10,7 @@ import {
   quietToolResult,
   tabLabelMap,
 } from "./shared";
+import { getRexRuntime } from "../runtime/rex";
 
 /** Statuses that mean the pane is still useful — don't close these. */
 const ACTIVE_STATUSES = new Set(["working", "idle", "done"]);
@@ -44,20 +45,20 @@ export function registerPanesTool(pi: ExtensionAPI) {
     name: "picode_panes",
     label: "Picode Panes",
     description:
-      "Survey Herdr panes in the current workspace. Shows agent status, position, and role for each pane. Use this to check which workers are idle (reuse them), working (leave alone), or stopped (clean them up). Prefer reusing idle workers over spawning new ones.",
+      "Survey terminal panes in the current workspace. Shows agent status, position, and role for each pane. Use this to check which workers are idle (reuse them), working (leave alone), or stopped (clean them up). Prefer reusing idle workers over spawning new ones.",
     promptSnippet:
-      "Survey current-workspace Herdr panes: status, position, role (find idle workers to reuse).",
+      "Survey current-workspace panes: status, position, role (find idle workers to reuse).",
     parameters: Type.Object({
       workspace: Type.Optional(
         Type.String({
           description:
-            "Compatibility filter. Must exactly match the current workspace id from Herdr; omit it to use the current workspace automatically.",
+            "Compatibility filter. Must exactly match the current workspace or Rex session ID; omit it to use the current workspace automatically.",
         }),
       ),
       status: Type.Optional(
         Type.String({
           description:
-            "Filter by agent_status: idle, working, blocked, done, unknown. Default: all.",
+            "Filter by agent_status (idle, working, blocked, done, stopped, error, or unknown). Default: all.",
         }),
       ),
       includeLayout: Type.Optional(
@@ -67,37 +68,44 @@ export function registerPanesTool(pi: ExtensionAPI) {
       ),
     }),
     async execute(_id, params) {
-      if (!process.env.HERDR_ENV) {
+      const rex = getRexRuntime(pi);
+      if (!rex && !process.env.HERDR_ENV) {
         return err("HERDR_ENV not set — picode_panes only works inside Herdr panes.");
       }
 
-      const workspaceId = process.env.HERDR_WORKSPACE_ID;
+      const workspaceId = rex?.workspaceId || process.env.HERDR_WORKSPACE_ID;
       if (!workspaceId) {
         return err("HERDR_WORKSPACE_ID not set — picode_panes requires a current workspace.");
       }
       if (params.workspace && params.workspace !== workspaceId) {
         return err(
-          `workspace "${params.workspace}" is outside current Herdr workspace "${workspaceId}". Picode pane tools are workspace-locked; omit workspace or use the exact current id.`,
+          `workspace "${params.workspace}" is outside current ${rex ? "Rex session" : "Herdr workspace"} "${workspaceId}". Picode pane tools are workspace-locked; omit workspace or use the exact current id.`,
         );
       }
 
       try {
         // One call gets everything: panes, layouts, agents, workspaces
-        const snapshot = herdrJson("api snapshot");
+        const rexSnapshot = rex?.snapshot(true);
+        const snapshot = rexSnapshot ? undefined : herdrJson("api snapshot");
         const snap =
-          ((snapshot.result as Record<string, unknown> | undefined)?.snapshot as
+          ((snapshot?.result as Record<string, unknown> | undefined)?.snapshot as
             Record<string, unknown> | undefined) || {};
 
-        const panes =
+        const panes: Record<string, unknown>[] =
+          rexSnapshot?.panes ??
           ((snap.panes as Record<string, unknown>[] | undefined) || []).filter(
             p => (p.agent as string | undefined) !== undefined,
-          ) || [];
+          );
 
         const layouts = (snap.layouts as Record<string, unknown>[]) || [];
-        const tabLabels = tabLabelMap((snap.tabs as Record<string, unknown>[] | undefined) || []);
+        const tabLabels = tabLabelMap(
+          rexSnapshot?.tabs ?? (snap.tabs as Record<string, unknown>[] | undefined) ?? [],
+        );
 
         // Build a map of pane_id → rect from layouts
-        const rectMap = new Map<string, { x: number; y: number; width: number; height: number }>();
+        const rectMap =
+          rexSnapshot?.rectMap ??
+          new Map<string, { x: number; y: number; width: number; height: number }>();
         for (const layout of layouts) {
           const layoutPanes = (layout.panes as Record<string, unknown>[] | undefined) || [];
           for (const lp of layoutPanes) {
@@ -115,7 +123,9 @@ export function registerPanesTool(pi: ExtensionAPI) {
         }
 
         // Always stay inside the coordinator's Herdr workspace.
-        let filtered = panes.filter(p => p.workspace_id === workspaceId);
+        let filtered = panes
+          .filter(p => p.workspace_id === workspaceId)
+          .map(p => (rexSnapshot ? { ...p, agent_status: p.agent_status || "unknown" } : p));
         if (params.status) {
           filtered = filtered.filter(p => p.agent_status === params.status);
         }
@@ -130,7 +140,7 @@ export function registerPanesTool(pi: ExtensionAPI) {
           // A stale heartbeat → override to unknown so the coordinator
           // doesn't protect a zombie or skip reusing a dead pane.
           const picodeId = extractRole(label);
-          const status = effectiveAgentStatus(herdrStatus, picodeId);
+          const status = rexSnapshot ? herdrStatus : effectiveAgentStatus(herdrStatus, picodeId);
 
           // User-owned tabs (e.g. "don't close — frontend") are off-limits:
           // never suggest reuse or cleanup for panes inside them.
@@ -142,6 +152,12 @@ export function registerPanesTool(pi: ExtensionAPI) {
           let suggestion: string | undefined;
           if (inProtectedTab) {
             suggestion = 'OFF-LIMITS: user-owned tab ("don\'t close") — leave alone';
+          } else if (rexSnapshot && p.pane_id === rexSnapshot.current.pane_id) {
+            suggestion = "Current pane — leave alone";
+          } else if (rexSnapshot && !p.owner) {
+            suggestion = "Unmanaged by Picode — leave alone";
+          } else if (rexSnapshot && status === "unknown") {
+            suggestion = "Inspect before acting — activity has not been verified";
           } else if (ACTIVE_STATUSES.has(status)) {
             if (status === "idle" || status === "done") {
               suggestion = "REUSE: idle and available for new work";
@@ -150,6 +166,8 @@ export function registerPanesTool(pi: ExtensionAPI) {
             }
           } else if (status === "blocked") {
             suggestion = "CHECK: blocked — may need input";
+          } else if (rexSnapshot && status === "error") {
+            suggestion = "CHECK: Pi reported an error — inspect output";
           } else {
             suggestion = "CLEANUP: not active, candidate for removal";
           }

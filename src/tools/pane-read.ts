@@ -8,8 +8,9 @@ import {
   quietCallRenderer,
   quietToolResult,
 } from "./shared";
+import { getRexRuntime, isRexId } from "../runtime/rex";
 
-/** Valid herdr pane read sources. */
+/** Supported pane read sources. */
 const VALID_SOURCES = new Set(["visible", "recent", "recent-unwrapped", "detection"]);
 
 function herdr(args: string): string {
@@ -34,7 +35,7 @@ export function registerPaneReadTool(pi: ExtensionAPI) {
     parameters: Type.Object({
       pane_id: Type.String({
         description:
-          "Pane ID to read (e.g. w1:p2). Get from picode_panes(), spawn_worker return, or worker's last picode_send reply.",
+          "Exact pane ID to read. Get from picode_panes(), spawn_worker return, or worker's last picode_send reply.",
       }),
       lines: Type.Optional(
         Type.Number({
@@ -55,11 +56,12 @@ export function registerPaneReadTool(pi: ExtensionAPI) {
       ),
     }),
     async execute(_id, params) {
-      if (!process.env.HERDR_ENV) {
+      const rex = getRexRuntime(pi);
+      if (!rex && !process.env.HERDR_ENV) {
         return err("HERDR_ENV not set — picode_pane_read only works inside Herdr panes.");
       }
 
-      const workspaceId = process.env.HERDR_WORKSPACE_ID;
+      const workspaceId = rex?.workspaceId || process.env.HERDR_WORKSPACE_ID;
       const paneId = (params.pane_id || "").trim();
       if (!paneId) {
         return err(
@@ -67,12 +69,12 @@ export function registerPaneReadTool(pi: ExtensionAPI) {
         );
       }
 
-      if (!isValidPaneId(paneId)) {
-        return err(`Invalid pane_id "${paneId}" — expected Herdr format like w1:p2.`);
+      if (rex ? !isRexId(paneId, "block") : !isValidPaneId(paneId)) {
+        return err(`Invalid pane_id "${paneId}" — use an exact ID from picode_panes().`);
       }
       // Safety: never read our own pane — the coordinator's output is not
       // useful to itself and reading it wastes a tool call.
-      const currentPaneId = process.env.HERDR_PANE_ID || "";
+      const currentPaneId = rex?.paneId || process.env.HERDR_PANE_ID || "";
       if (paneId === currentPaneId) {
         return err(
           `pane_id ${paneId} is this coordinator's own pane — reading it is not useful. Pass a worker pane ID instead.`,
@@ -80,7 +82,7 @@ export function registerPaneReadTool(pi: ExtensionAPI) {
       }
 
       const lines = params.lines ?? 80;
-      if (lines < 1 || lines > 500) {
+      if (!Number.isInteger(lines) || lines < 1 || lines > 500) {
         return err(`lines must be between 1 and 500, got ${lines}.`);
       }
 
@@ -97,16 +99,16 @@ export function registerPaneReadTool(pi: ExtensionAPI) {
       if (!workspaceId) {
         return err("HERDR_WORKSPACE_ID not set — picode_pane_read requires a current workspace.");
       }
-      if (!belongsToWorkspace(paneId, workspaceId)) {
+      if (!rex && !belongsToWorkspace(paneId, workspaceId)) {
         return err(
           `pane_id ${paneId} is outside current Herdr workspace ${workspaceId}. Use an exact pane ID from picode_panes().`,
         );
       }
 
       try {
-        const raw = herdr(
-          `pane read ${paneId} --source ${source} --lines ${lines} --format ${format}`,
-        );
+        const raw = rex
+          ? rex.read(paneId, lines, source, format)
+          : herdr(`pane read ${paneId} --source ${source} --lines ${lines} --format ${format}`);
 
         // herdr pane read returns plain text (not JSON) for text/ansi format.
         // Return it directly — the model needs the raw terminal output.

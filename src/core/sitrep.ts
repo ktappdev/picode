@@ -31,7 +31,7 @@ export function resolveSitrepMaxIdle(raw: string | undefined): number {
 
 /** The inputs a sit-rep can actually act on. */
 export interface SitrepInputs {
-  /** Worker panes this picode still owns (herdr tracked-pane count). Part of
+  /** Worker panes the terminal runtime is tracking for this picode. Part of
    *  the change fingerprint (a pane opening/closing is news) but NOT the gate:
    *  idle panes alone must never wake the coordinator — see
    *  `sitrepActionable`. */

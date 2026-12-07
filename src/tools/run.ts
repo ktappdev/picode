@@ -3,7 +3,8 @@ import { Type } from "typebox";
 import { execSync } from "child_process";
 import { writeFileSync, unlinkSync, existsSync } from "node:fs";
 import { join } from "node:path";
-import { err } from "./shared";
+import { err, toolJson } from "./shared";
+import { getRexRuntime } from "../runtime/rex";
 
 /**
  * picode_run — run a shell command in a disposable herdr pane.
@@ -165,8 +166,9 @@ export function registerRunTool(pi: ExtensionAPI) {
       ),
     }),
     async execute(_id, params, _signal, _onUpdate, _ctx) {
-      const paneId = process.env.HERDR_PANE_ID;
-      const workspaceId = process.env.HERDR_WORKSPACE_ID;
+      const rex = getRexRuntime(pi);
+      const paneId = rex?.paneId || process.env.HERDR_PANE_ID;
+      const workspaceId = rex?.workspaceId || process.env.HERDR_WORKSPACE_ID;
 
       if (!paneId || !workspaceId) {
         return err(
@@ -191,6 +193,76 @@ export function registerRunTool(pi: ExtensionAPI) {
           cwd = execSync("git rev-parse --show-toplevel", { encoding: "utf-8" }).trim();
         } catch {
           cwd = process.cwd();
+        }
+      }
+
+      if (rex) {
+        if (
+          !Number.isInteger(timeoutMs) ||
+          timeoutMs < 1 ||
+          timeoutMs > 2_147_470_000 ||
+          !Number.isInteger(tailLines) ||
+          tailLines < 1 ||
+          tailLines > 500
+        ) {
+          return err(
+            "timeout_ms must be a positive millisecond duration and tail_lines must be between 1 and 500.",
+          );
+        }
+        let id: string | undefined;
+        try {
+          const started = Date.now();
+          id = rex.split(paneId, "down", cwd, focus, ["bash", "-c", params.command], {
+            kind: "command",
+          });
+          const base = { pane_id: id, command: params.command, cwd };
+          if (!wait)
+            return toolJson({
+              ...base,
+              ok: true,
+              status: "running",
+              focused: focus,
+              message: `Check output with picode_pane_read(pane_id="${id}").`,
+            });
+          const result = await rex.waitForExit(id, timeoutMs, _signal);
+          let output = "";
+          let warning: string | undefined;
+          try {
+            output = rex.read(id, tailLines);
+          } catch (error) {
+            warning = `Could not read Rex command output: ${String(error)}`;
+          }
+          if (result.timedOut)
+            return toolJson({
+              ...base,
+              ok: false,
+              timed_out: true,
+              output,
+              message: `Command timed out after ${timeoutMs}ms. Pane left open; inspect with picode_pane_read.`,
+              ...(warning ? { warning } : {}),
+            });
+          let closed = false;
+          if (closeOnDone && !warning) {
+            try {
+              rex.closeOwnedPane(id);
+              closed = true;
+            } catch (error) {
+              warning = `Could not close Rex command pane: ${String(error)}`;
+            }
+          }
+          return toolJson({
+            ...base,
+            ok: true,
+            output,
+            closed,
+            exit_code: result.exitCode,
+            duration_ms: Date.now() - started,
+            ...(warning ? { warning } : {}),
+          });
+        } catch (error) {
+          return err(
+            `Rex command failed: ${String(error)}${id ? `; inspect pane ${id} before retrying` : ""}`,
+          );
         }
       }
 

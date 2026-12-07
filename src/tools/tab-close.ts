@@ -8,7 +8,9 @@ import {
   effectiveAgentStatus,
   isProtectedTabLabel,
   isValidPaneId,
+  toolJson,
 } from "./shared";
+import { getRexRuntime } from "../runtime/rex";
 import type { PicodeStore } from "../core/types";
 
 function herdr(args: string): string {
@@ -29,11 +31,11 @@ export function registerTabCloseTool(pi: ExtensionAPI, store: PicodeStore) {
     name: "picode_tab_close",
     label: "Close Tab",
     description:
-      "Close an empty or stale Herdr tab in the current workspace. Refuses to close the coordinator's own tab or tabs with working/blocked panes. Use after cleanup_panes() when a tab is empty. Pass force=true to close tabs with idle/done panes too.",
-    promptSnippet: "Close an empty Herdr tab after workers are cleaned up.",
+      "Close an empty or stale worker tab in the current workspace. Refuses to close the coordinator's own tab or tabs with working/blocked panes. Use after cleanup_panes() when a tab is empty. Pass force=true to close tabs with idle/done panes too.",
+    promptSnippet: "Close an empty worker tab after workers are cleaned up.",
     parameters: Type.Object({
       tab_id: Type.String({
-        description: "Tab ID to close (e.g. w1:t3). Get from picode_panes() or picode_tab_create.",
+        description: "Exact tab ID to close. Get from picode_panes() or picode_tab_create.",
       }),
       force: Type.Optional(
         Type.Boolean({
@@ -49,14 +51,23 @@ export function registerTabCloseTool(pi: ExtensionAPI, store: PicodeStore) {
         );
       }
 
-      const workspaceId = process.env.HERDR_WORKSPACE_ID;
-      if (!workspaceId) {
-        return err("HERDR_WORKSPACE_ID not set — picode_tab_close only works inside Herdr panes.");
-      }
-
+      const rex = getRexRuntime(pi);
       const tabId = (params.tab_id || "").trim();
       if (!tabId) {
         return err("tab_id is required — get it from picode_panes() or picode_tab_create.");
+      }
+
+      if (rex) {
+        try {
+          return toolJson(rex.closeOwnedTab(tabId, params.force === true));
+        } catch (error) {
+          return err(`Rex tab close failed: ${String(error)}`);
+        }
+      }
+
+      const workspaceId = process.env.HERDR_WORKSPACE_ID;
+      if (!workspaceId) {
+        return err("HERDR_WORKSPACE_ID not set — picode_tab_close only works inside Herdr panes.");
       }
 
       // Tab IDs use the same workspace:tab format as pane IDs (workspace:pane)

@@ -36,6 +36,7 @@ picode/
 │   ├── adapter/          # Storage backends (local-fs.ts, restate)
 │   ├── core/             # System prompt loader, types, roles, handoff + worker-ledger, time utilities
 │   ├── prompts/          # Role prompts — coordinator.md lives under prompts/herdr/; workers shared
+│   ├── runtime/          # Terminal runtime selection and Rex adapter
 │   ├── tools/            # Picode tools (send, wait, status, list, journal, finish, suspend, resume, purge, spawn, revive, cleanup-panes, pane-read)
 │   ├── restate/          # Restate backend adapter + service
 │   ├── commands.ts       # Slash commands (/picode-status, /picode-journal, etc.)
@@ -141,7 +142,7 @@ npm run mcp                   # Start MCP server
 
 ### Test hermeticity — never inherit Herdr env
 
-**Tests must clear and restore Herdr identity (`HERDR_ENV`, `HERDR_WORKSPACE_ID`, `HERDR_PANE_ID`, `HERDR_TAB_ID`, `HERDR_SOCKET_PATH`, `PICODE_RUNTIME`) before running.** `test/unit.test.ts` does this in its top-level `beforeEach`/`afterEach`; any new test file that calls `registerLifecycle` or fires `session_start` must do the same.
+**Tests must clear and restore terminal identity (`HERDR_ENV`, `HERDR_WORKSPACE_ID`, `HERDR_PANE_ID`, `HERDR_TAB_ID`, `HERDR_SOCKET_PATH`, `REX_BLOCK`, `PICODE_RUNTIME`) before running.** `test/unit.test.ts` does this in its top-level `beforeEach`/`afterEach`; any new test file that calls `registerLifecycle` or fires `session_start` must do the same.
 
 Why this is not optional: picode is normally developed _inside_ a Herdr pane, so those variables are already set in the developer's shell. A test that flips `HERDR_ENV=1` to get past the coordinator's must-run-in-herdr guard then also satisfies `startHerdrListener`'s guard, which additionally requires `HERDR_WORKSPACE_ID` — and opens a real `net.Socket` subscription to the live daemon. Nothing closes it, so libuv stays alive and `node --test` **never exits**, after having reported every test green. The failure is invisible in CI (no Herdr env) and reproducible only on the machine you develop on, which is the worst possible shape for a test bug.
 
@@ -190,7 +191,7 @@ If `npm run test:unit` prints all tests green and then hangs, check for inherite
 
 | File                               | Responsibility                                                                                                                                                                                                                                                    |
 | ---------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `src/prompts/herdr/coordinator.md` | **Coordinator** rules + Herdr pane/tab reference — the only coordinator prompt, loaded for every runtime                                                                                                                                                          |
+| `src/prompts/herdr/coordinator.md` | **Coordinator** rules + shared pane/tab reference — the only coordinator prompt, loaded for every runtime                                                                                                                                                         |
 | `src/prompts/worker-base.md`       | Shared worker communication contract — all workers inherit this                                                                                                                                                                                                   |
 | `src/prompts/<role>.md`            | Role-specific prompts (builder, reviewer, explorer, tester, designer, visionary, bug-hunter, scout, planner)                                                                                                                                                      |
 | `src/core/system-prompt.ts`        | Prompt loader — reads markdown files, adds dynamic context, handles overrides                                                                                                                                                                                     |
