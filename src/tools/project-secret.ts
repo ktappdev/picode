@@ -6,10 +6,10 @@ import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-a
 import { decodeKittyPrintable, matchesKey, wrapTextWithAnsi } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
 import type { PicodeStore } from "../core/types";
+import { MAX_SECRET_BYTES, projectSecretFile, SECRET_NAME } from "./project-secret-file";
 import { err, quietCallRenderer, quietToolResult, toolJson } from "./shared";
 
 const helper = fileURLToPath(new URL("./project-keychain.swift", import.meta.url));
-const MAX_SECRET_BYTES = 64 * 1024;
 const PASTE_START = "\x1b[200~";
 const PASTE_END = "\x1b[201~";
 
@@ -145,7 +145,7 @@ export function registerProjectSecretTool(pi: ExtensionAPI, store: PicodeStore) 
     description:
       "Coordinator only. Request any named project secret in a masked operator prompt, remove it with operator confirmation, or pass a saved value once to a specific command on stdin. Command output is suppressed. Never ask for a secret in chat or arguments.",
     parameters: Type.Object({
-      name: Type.String({ pattern: "^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}$" }),
+      name: Type.String({ pattern: SECRET_NAME }),
       action: Type.Union([
         Type.Object({
           type: Type.Literal("request"),
@@ -165,47 +165,64 @@ export function registerProjectSecretTool(pi: ExtensionAPI, store: PicodeStore) 
     async execute(_id, { name, action }, signal, _update, ctx) {
       if (!store.picodeId || store.role !== "coordinator")
         return err("Only a Picode coordinator can manage project secrets.");
-      if (process.platform !== "darwin")
-        return err("Project secrets currently require macOS Keychain.");
+      if (!new RegExp(SECRET_NAME).test(name)) return err("Invalid project secret name.");
+      const backend = process.env.PICODE_SECRET_STORE ?? "file";
+      if (backend !== "file" && backend !== "keychain")
+        return err("PICODE_SECRET_STORE must be file or keychain.");
+      if (backend === "keychain" && process.platform !== "darwin")
+        return err("The Keychain backend requires macOS. Use PICODE_SECRET_STORE=file instead.");
       if (signal?.aborted) return err("Secret operation canceled.");
       try {
         const root = await realpath(ctx.cwd);
-        const service = `picode.project.${createHash("sha256").update(root).digest("hex")}`;
+        const scope = createHash("sha256").update(root).digest("hex");
+        const service = `picode.project.${scope}`;
+        const file = backend === "file" ? await projectSecretFile(root, scope, name) : undefined;
         if (action.type === "remove") {
           if (!ctx.hasUI) return err("Removing a project secret requires interactive approval.");
           if (!(await ctx.ui.confirm(`Remove project secret ${name}?`, root)) || signal?.aborted)
             return toolJson({ status: "declined" });
-          const result = await keychain("remove", service, name, signal);
-          return result.code === 0
-            ? toolJson({ status: "removed" })
-            : err("Could not remove the project secret from Keychain.");
+          if (file) await file.remove();
+          else if ((await keychain("remove", service, name, signal)).code !== 0)
+            return err("Could not remove the project secret from Keychain.");
+          return toolJson({ status: "removed" });
         }
         if (action.type === "request" && action.replace) {
           if (!ctx.hasUI) return err("Replacing a project secret requires the interactive prompt.");
         } else {
-          const saved = await keychain("read", service, name, signal);
+          let value: Buffer | undefined;
+          if (file) value = await file.read();
+          else {
+            const saved = await keychain("read", service, name, signal);
+            if (saved.code === 0) value = saved.value;
+            else {
+              saved.value.fill(0);
+              if (saved.code !== 3) return err("Could not read the project secret from Keychain.");
+            }
+          }
           try {
             if (action.type === "run") {
-              if (saved.code === 3) return err("No saved secret with that name. Request it first.");
-              if (saved.code !== 0) return err("Could not read the project secret from Keychain.");
+              if (!value) return err("No saved secret with that name. Request it first.");
               const exitCode = await runWithSecret(
                 action.command,
                 action.args ?? [],
                 root,
-                saved.value,
+                value,
                 signal,
               );
               return toolJson({ ok: exitCode === 0, exitCode, outputSuppressed: true });
             }
-            if (saved.code === 0) return toolJson({ status: "already_saved" });
-            if (saved.code !== 3) return err("Could not check the project secret in Keychain.");
+            if (value) return toolJson({ status: "already_saved" });
           } finally {
-            saved.value.fill(0);
+            value?.fill(0);
           }
         }
         if (!ctx.hasUI) return err("Saving a project secret requires the interactive prompt.");
         const value = await promptSecret(ctx, name, root, action.reason, signal);
         if (value === undefined || signal?.aborted) return toolJson({ status: "declined" });
+        if (file) {
+          const saved = await file.save(value, action.replace === true);
+          return toolJson({ status: saved ? "saved" : "already_saved" });
+        }
         const result = await keychain("save", service, name, signal, value);
         return result.code === 0
           ? toolJson({ status: "saved" })

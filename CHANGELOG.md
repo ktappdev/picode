@@ -2,6 +2,12 @@
 
 All notable changes to picode are documented here. Format follows [Keep a Changelog](https://keepachangelog.com/).
 
+## Unreleased
+
+### Changed
+
+- **Project secrets:** Default to owner-only files outside the checkout, enabling Linux and unattended use without Keychain prompts. macOS Keychain remains opt-in via `PICODE_SECRET_STORE=keychain`; existing entries are not migrated.
+
 ## [0.8.0] — 2026-12-07
 
 ### Added

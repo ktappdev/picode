@@ -449,7 +449,9 @@ There is no waiting state. Debts and barriers are durable records rather than st
 
 ## Project secrets
 
-On macOS, a coordinator can ask for any named project secret (for example, “Ask me to save `DEPLOY_TOKEN` for this checkout”). Picode opens a masked input in Pi and saves the value in macOS Keychain, scoped to the canonical directory where the coordinator was started. Start in the checkout root to reuse the same credentials next time. This requires the macOS Swift command-line tools.
+On macOS and Linux, a coordinator can ask for any named project secret (for example, “Ask me to save `DEPLOY_TOKEN` for this checkout”). Picode opens a masked input in Pi. By default it saves the value outside the checkout under the Pi agent directory (`~/.pi/agent/project-secrets/<checkout-hash>/<name>` by default), scoped to the canonical directory where the coordinator started. The directories are owner-only (`0700`), and the files are plaintext and owner-only (`0600`). Saving and using an existing entry does not involve an OS password prompt. Start in the checkout root to reuse the same credentials next time.
+
+On macOS, start Picode with `PICODE_SECRET_STORE=keychain` to use Keychain instead (requires the Swift command-line tools). The stores are separate: existing Keychain entries are not copied or removed. With the default file store, re-enter the credential once via the masked prompt.
 
 - The coordinator calls `picode_secret` with `action: { type: "request", reason: "…" }`. Use `replace: true` inside the request action to replace an existing value. Use `action: { type: "remove" }` to remove it with operator confirmation.
 - For a command that accepts a secret on stdin, the coordinator calls `picode_secret` with `action: { type: "run", command: "…", args: [...] }`. A worker can propose the command, but the coordinator runs it and sends back the result. The command receives the secret on stdin; its stdout and stderr are discarded, and Picode reports only its exit status. There is no reusable grant or raw-secret tool for workers.
