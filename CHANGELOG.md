@@ -2,7 +2,7 @@
 
 All notable changes to picode are documented here. Format follows [Keep a Changelog](https://keepachangelog.com/).
 
-## Unreleased
+## [0.7.1] — 2026-12-07
 
 ### Fixed
 
