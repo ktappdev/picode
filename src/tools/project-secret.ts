@@ -154,8 +154,17 @@ export function registerProjectSecretTool(pi: ExtensionAPI, store: PicodeStore) 
         }),
         Type.Object({
           type: Type.Literal("run"),
-          command: Type.String({ minLength: 1 }),
-          args: Type.Optional(Type.Array(Type.String())),
+          command: Type.String({
+            minLength: 1,
+            description:
+              "Executable name or path only (e.g. python3), not a shell command line. Picode does not invoke a shell.",
+          }),
+          args: Type.Optional(
+            Type.Array(Type.String(), {
+              description:
+                "One entry per argument, including flags and scripts. Do not shell-quote these entries or include the secret.",
+            }),
+          ),
         }),
         Type.Object({ type: Type.Literal("remove") }),
       ]),
@@ -202,14 +211,25 @@ export function registerProjectSecretTool(pi: ExtensionAPI, store: PicodeStore) 
           try {
             if (action.type === "run") {
               if (!value) return err("No saved secret with that name. Request it first.");
-              const exitCode = await runWithSecret(
-                action.command,
-                action.args ?? [],
-                root,
-                value,
-                signal,
-              );
-              return toolJson({ ok: exitCode === 0, exitCode, outputSuppressed: true });
+              try {
+                const exitCode = await runWithSecret(
+                  action.command,
+                  action.args ?? [],
+                  root,
+                  value,
+                  signal,
+                );
+                return toolJson({ ok: exitCode === 0, exitCode, outputSuppressed: true });
+              } catch (error) {
+                if (signal?.aborted) return err("Secret handoff canceled.");
+                if (error instanceof Error && "code" in error && error.code === "ENOENT")
+                  return err(
+                    "The saved secret was found, but the executable could not be launched. Set command to the executable only and pass flags and other arguments in args. No shell is used.",
+                  );
+                return err(
+                  "The saved secret was found, but the command handoff failed. No command output was retained.",
+                );
+              }
             }
             if (value) return toolJson({ status: "already_saved" });
           } finally {
