@@ -2,6 +2,12 @@
 
 All notable changes to picode are documented here. Format follows [Keep a Changelog](https://keepachangelog.com/).
 
+## Unreleased
+
+### Fixed
+
+- **Rex worker layout:** choose the automatic split direction from the terminal's actual columns and rows rather than its normalized layout rectangle, matching Herdr's adaptive behavior.
+
 ## [0.7.0] — 2026-12-07
 
 ### Fixed

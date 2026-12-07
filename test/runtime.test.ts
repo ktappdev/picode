@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { detectRuntime } from "../src/runtime/detect";
 import { rexPaneDeath } from "../src/runtime/rex";
+import { getSplitTarget, rexWorkerTarget, type SnapshotData } from "../src/tools/spawn";
 
 // No real runtime environment is consulted in these tests. In particular,
 // never open the inherited Herdr daemon socket from a developer pane.
@@ -65,6 +66,60 @@ describe("multiplexer selection", () => {
     assert.throws(
       () => detectRuntime({ ...clear(), PICODE_RUNTIME: "tuios", TUIOS_SOCKET: "/tmp/tuios" }),
       /Invalid PICODE_RUNTIME/,
+    ));
+});
+
+describe("Rex adaptive splits", () => {
+  const snapshot: SnapshotData = {
+    panes: [{ pane_id: "coordinator", workspace_id: "session", tab_id: "tab" }],
+    layouts: [{ workspace_id: "session", tab_id: "tab", area: { width: 1, height: 1 } }],
+    tabs: [],
+    rectMap: new Map([["coordinator", { x: 0, y: 0, width: 1, height: 1 }]]),
+  };
+  const select = (columns: number, rows: number) =>
+    getSplitTarget("coordinator", "session", "builder", "tab", snapshot, () => ({ columns, rows }));
+
+  it("splits a wide terminal to the right despite square normalized geometry", () =>
+    assert.equal(select(142, 55)?.direction, "right"));
+  it("selects the real Rex terminal size for the spawned worker", () => {
+    const runtime = {
+      paneId: "coordinator",
+      workspaceId: "session",
+      paneSize: () => ({ columns: 142, rows: 55 }),
+    };
+    const rexSnapshot = {
+      current: {
+        pane_id: "coordinator",
+        tab_id: "tab",
+        workspace_id: "session",
+        label: "coordinator",
+        terminal_id: "coordinator",
+        cwd: "",
+      },
+      panes: [
+        {
+          pane_id: "coordinator",
+          tab_id: "tab",
+          workspace_id: "session",
+          label: "coordinator",
+          terminal_id: "coordinator",
+          cwd: "",
+        },
+      ],
+      layouts: [
+        { workspace_id: "session", tab_id: "tab", area: { x: 0, y: 0, width: 1, height: 1 } },
+      ],
+      tabs: [],
+      rectMap: snapshot.rectMap,
+    };
+    assert.equal(rexWorkerTarget(runtime, rexSnapshot, "builder", "tab")?.direction, "right");
+  });
+  it("splits a tall terminal downward", () => assert.equal(select(40, 80)?.direction, "down"));
+  it("falls back to normalized geometry when terminal dimensions are unavailable", () =>
+    assert.equal(
+      getSplitTarget("coordinator", "session", "builder", "tab", snapshot, () => undefined)
+        ?.direction,
+      "down",
     ));
 });
 

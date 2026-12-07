@@ -246,6 +246,7 @@ export function getSplitTarget(
   role: string,
   targetTabId: string,
   snap: SnapshotData,
+  targetSize?: (paneId: string) => { columns: number; rows: number } | undefined,
 ): SplitTarget | null {
   const { panes, layouts, rectMap } = snap;
 
@@ -317,7 +318,15 @@ export function getSplitTarget(
 
   // If we found a candidate, use it
   if (bestPaneId) {
-    const direction = computeDirection(bestPaneId, rectMap, wsWidth, wsHeight, panes, targetTabId);
+    const direction = computeDirection(
+      bestPaneId,
+      rectMap,
+      wsWidth,
+      wsHeight,
+      panes,
+      targetTabId,
+      targetSize,
+    );
     return { paneId: bestPaneId, direction };
   }
 
@@ -325,7 +334,15 @@ export function getSplitTarget(
   // root pane from picode_tab_create, which has no agent), split it.
   const solePaneId = solePaneInTab(panes, workspaceId, targetTabId);
   if (solePaneId) {
-    const direction = computeDirection(solePaneId, rectMap, wsWidth, wsHeight, panes, targetTabId);
+    const direction = computeDirection(
+      solePaneId,
+      rectMap,
+      wsWidth,
+      wsHeight,
+      panes,
+      targetTabId,
+      targetSize,
+    );
     return { paneId: solePaneId, direction };
   }
 
@@ -344,6 +361,7 @@ function computeDirection(
   wsHeight: number,
   panes: Array<Record<string, unknown>>,
   currentTabId: string,
+  targetSize?: (paneId: string) => { columns: number; rows: number } | undefined,
 ): "right" | "down" {
   const rect = rectMap.get(paneId);
   if (!rect) return "right";
@@ -351,9 +369,15 @@ function computeDirection(
   const width = rect.width;
   const height = rect.height;
 
+  // Rex layout rectangles are normalized; use the target's real terminal
+  // dimensions for aspect ratio, but keep normalized geometry for grid tests.
+  const size = targetSize?.(paneId);
+  const aspectWidth = size?.columns ?? width;
+  const aspectHeight = size?.rows ?? height;
+
   // Extreme aspect ratios take priority
-  if (height > width * 2) return "down";
-  if (width > height * 4) return "right";
+  if (aspectHeight > aspectWidth * 2) return "down";
+  if (aspectWidth > aspectHeight * 4) return "right";
 
   // Check resulting pane sizes using ratios — avoid creating unusable panes
   const minResultWidth = wsWidth * MIN_RESULT_RATIO;
@@ -395,7 +419,7 @@ function computeDirection(
   if (horizontalRow >= 3 && downOk) return "down";
 
   // Both OK or both bad — prefer right for wide panes, down for square-ish
-  return width > height * 1.5 ? "right" : "down";
+  return aspectWidth > aspectHeight * 1.5 ? "right" : "down";
 }
 
 /** Check if a picode-id already exists in the workspace.
@@ -595,7 +619,7 @@ export function rexWorkerTab(snapshot: ReturnType<RexRuntime["snapshot"]>, reque
 }
 
 export function rexWorkerTarget(
-  rex: RexRuntime,
+  rex: Pick<RexRuntime, "paneId" | "workspaceId" | "paneSize">,
   snapshot: ReturnType<RexRuntime["snapshot"]>,
   role: string,
   tabId: string,
@@ -607,7 +631,20 @@ export function rexWorkerTarget(
   const panes = snapshot.panes.map(pane =>
     hasRoom(pane.pane_id) ? pane : { ...pane, agent_status: undefined },
   );
-  const target = getSplitTarget(rex.paneId, rex.workspaceId, role, tabId, { ...snapshot, panes });
+  const target = getSplitTarget(
+    rex.paneId,
+    rex.workspaceId,
+    role,
+    tabId,
+    { ...snapshot, panes },
+    id => {
+      try {
+        return rex.paneSize(id);
+      } catch {
+        return undefined;
+      } // A disconnected client can leave size unavailable.
+    },
+  );
   if (!target || !hasRoom(target.paneId)) return null;
   const pane = snapshot.panes.find(candidate => candidate.pane_id === target.paneId);
   if (

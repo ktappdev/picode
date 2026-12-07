@@ -161,6 +161,22 @@ export class RexRuntime {
     };
   }
 
+  /** Rex's layout rectangles are normalized; terminal cells provide the
+   * comparable dimensions used by Herdr's split-direction heuristic. */
+  paneSize(id: string): { columns: number; rows: number } | undefined {
+    const size = this.blockMethod(id, "size");
+    if (
+      typeof size.columns !== "number" ||
+      !Number.isFinite(size.columns) ||
+      size.columns <= 0 ||
+      typeof size.rows !== "number" ||
+      !Number.isFinite(size.rows) ||
+      size.rows <= 0
+    )
+      return;
+    return { columns: size.columns, rows: size.rows };
+  }
+
   status(id: string, pid: number): string {
     const records = rows(this.blockMethod(id, "program_status").records).filter(
       record => record.app === "pi" && object(record.owner).pid === pid,
