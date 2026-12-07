@@ -2,6 +2,12 @@
 
 All notable changes to picode are documented here. Format follows [Keep a Changelog](https://keepachangelog.com/).
 
+## [0.9.1] — 2026-12-07
+
+### Fixed
+
+- **Project secrets:** Document how to pass the executable and arguments separately, add a verification example that never displays the secret, and distinguish a command launch failure from a missing credential.
+
 ## [0.9.0] — 2026-12-07
 
 ### Changed
