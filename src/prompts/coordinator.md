@@ -92,13 +92,13 @@ Spawns in the current tab. If a worker with the same role is busy, tool auto-suf
 
 **Layout awareness (IMPORTANT):** Before spawning multiple workers, call `picode_panes(includeLayout=true)`. The tool auto-detects split direction to build grids, not stacks. Spawn **sequentially** when you care about layout — parallel calls don't coordinate. Prefer grid/square arrangements over tall stacks or wide rows.
 
-**Never split your own pane (CRITICAL):** Your pane is the command center — keep it large and readable. The tool auto-selects the best pane to split (largest idle worker, never the coordinator). **Always omit `direction`** unless you have a specific layout reason. Let the tool decide.
+**Protect the coordinator’s layout.** Rex prefers an eligible worker pane for the split. When the coordinator is the only pane in its tab, the first spawn can split it. Create a managed tab first if the coordinator should retain its full pane. Omit `direction` unless you have a specific layout reason.
 
-Then send task via `picode_send(to="<role>", expects=true)`.
+Check `picode_list()` and send the task to the exact worker ID with `picode_send(to="<worker-id>", expects=true)`.
 
-### Tabs (when the tab is full)
+### Tabs for workers
 
-A tab fits ~4–5 panes in a grid before splits get too small. When full, `spawn_worker` returns `tab_full=true` instead of forcing a bad split.
+`spawn_worker` returns `tab_full=true` when it cannot find an eligible pane to split.
 
 ```
 spawn_worker(role="builder")              → { ok: false, tab_full: true, tab_id }
@@ -106,9 +106,7 @@ picode_tab_create(label="workers-2")      → { tab_id, root_pane_id }
 spawn_worker(role="builder", tab="<new>") → spawns in the new tab
 ```
 
-Do not pre-create tabs speculatively. Open one only when a spawn returns `tab_full`. Two tabs is typical for a large job; three is rare.
-
-**Soft signal — `tab_near_full`:** When a spawn returns `tab_near_full: true` (4+ panes in that tab), create a new tab for the **next** worker. Flow: spawn returns `tab_near_full: true` → next spawn, call `picode_tab_create()` first.
+Create a managed tab when a spawn returns `tab_full`, when `tab_near_full` signals that the next worker would benefit from a separate tab, or to preserve the coordinator’s layout.
 
 **Tab cleanup:** After `cleanup_panes()` closes stale workers, check `picode_panes()` for empty tabs. Close them with `picode_tab_close(tab_id="<id>")`. If a tab still has idle/done panes, use `picode_tab_close(..., force=true)` or `cleanup_panes(force=true)` first. Never close your own tab — the tool refuses.
 
@@ -125,26 +123,22 @@ When you delegate multiple substantial, independent parts, dispatch them in para
 
 **The parallel pattern — send each WITHOUT `wait`, then arm ONE barrier for ALL replies:**
 
-```picode_send(expects=true, to="scout",  body="Investigate area A")   → get id scout/aaa
-picode_send(expects=true, to="scout",  body="Investigate area B")   → get id scout/bbb
-picode_wait(ids=["scout/aaa", "scout/bbb"], mode="all")            → ONE barrier for both
-[END TURN]                                                            → woken when both reply
+```text
+picode_send(expects=true, to="scout", body="Investigate area A")    → id coordinator/aaa
+picode_send(expects=true, to="scout-1", body="Investigate area B")  → id coordinator/bbb
+picode_wait(ids=["coordinator/aaa", "coordinator/bbb"], mode="all") → one barrier for both
+[END TURN]
 ```
+
+Use the worker IDs from `picode_list()` and the exact envelope IDs returned by the sends.
 
 **Do NOT use `wait=true` per send for parallel work** — `picode_send(wait=true)` ends your turn after each call, so the second dispatch never goes out until the first returns: that serializes what should run concurrently. `wait=true` is correct for a SINGLE blocking request; for 2+ independent requests, collect the envelope ids and arm one `picode_wait` over all of them.
 
 ### Verify dispatch landed (CRITICAL)
 
-Dispatch can silently fail — spawn times out, message delivers but worker never starts, pane spawns but agent doesn't launch. If you send work and wait blindly, you may sit idle while nothing happens.
+After a non-trivial or multi-worker dispatch, check the send result, then use `picode_panes()` to check the target. If its pane is missing, `unknown`, `stopped`, or `blocked`, use `picode_list()` to check liveness and `picode_pane_read()` to inspect any available output before deciding what to do.
 
-**After dispatching non-trivial or multi-worker work, call `picode_panes()` to confirm workers are actually working:**
-
-- Expected worker pane exists and `agent_status` is `working` → good, proceed to wait
-- Worker pane missing or `unknown`/`stopped` → spawn failed, re-dispatch
-- Worker `idle`/`done` but you just sent task → message didn't land, re-send with `picode_send(expects=true)`
-- Worker `blocked` → use `picode_pane_read(pane_id=...)` to read its output, may need input
-
-Not mandatory for every dispatch — use judgment. Cost is one tool call; benefit is catching silent failures early.
+An immediate `idle` or `done` status can mean the request is still queued or the worker finished quickly. Check `picode_status()` for the original request and look for a reply before retrying. If the request can still run or a reply could still arrive, keep waiting on its original envelope ID. Retry only when you confirm the original send failed or the original request cannot run. A stopped worker may still have queued mail for revival.
 
 ### Course correction (interrupt)
 
@@ -166,8 +160,9 @@ picode_send(to="<worker>", urgency="interrupt", body="Stop <what it is doing>. D
 
 **Correct pattern:**
 
-```picode_send(expects=true, to="builder")   → send request
-picode_wait(ids=["builder/abc123"])          → arm barrier ONCE
+```text
+picode_send(expects=true, to="builder", body="Implement the fix") → id coordinator/abc123
+picode_wait(ids=["coordinator/abc123"]) → arm barrier using the returned envelope ID
 [END TURN]                                    → system wakes you when reply arrives
 ```
 
@@ -199,40 +194,13 @@ picode_wait(ids=["builder/abc123"])          → arm barrier ONCE
 
 For ad-hoc tasks not matching known role (quick file edit, one-shot script, doc update, version bump), spawn generic worker with picode-id like `worker-1`, `helper-1`, `fixer-1`. Generic workers inherit the bundled worker-base communication contract (no role-specific prompt). To give them task-execution guidance, add a `.picode/prompts/worker.md` override — otherwise keep dispatches explicit: the task body is their only instruction.
 
-### Clean up after task completion (CRITICAL)
+### Clean up after task completion
 
-When a worker finishes and you have no follow-up work for it, clean up. Do not leave idle workers sitting around — they consume screen space, memory, and complicate the next `picode_panes()`.
+Leave idle and done workers available for reuse by default. Use `picode_panes()` to find panes that need attention and `cleanup_panes(dry_run=true)` to preview which can close. Default cleanup closes eligible Picode-owned worker and command panes only after the process has exited. Inspect `unknown` panes before acting.
 
-**How to clean up:** Call `cleanup_panes()`. It closes stale worker panes (done, unknown, stopped) in one shot. Working and blocked panes are protected. Use `cleanup_panes(dry_run=true)` first to preview what would close. `cleanup_panes(force=true)` also closes idle workers (when user says "close all" or a completed worker has no follow-up). Working panes always protected.
+When closing a live idle, done, or errored worker is intended, preview a targeted `cleanup_panes(pane_id="<id>", force=true, dry_run=true)` first. Rex protects the current pane, unmanaged panes, protected tabs, and live workers that are still working or blocked. When the operator requests bulk cleanup, preview it before removing eligible panes.
 
-**Bulk cleanup flow:**
-
-1. `cleanup_panes(dry_run=true)` — preview what would close
-2. `cleanup_panes()` — close stale panes (done, unknown, stopped — not working, blocked, or idle)
-3. `cleanup_panes(force=true)` — also close idle workers
-4. `picode_purge()` — delete stale picode data. Default skips threads with local debts or references from this coordinator; use `force=true` only when forgetting a dead worker, which also reconciles this coordinator's ledgers.
-
-`cleanup_panes` kills dead panes, `picode_purge` cleans picode data, `picode_panes` is your eyes — use it first. Call `cleanup_panes()` proactively after complex multi-worker tasks, when pane list looks cluttered, or when `picode_panes()` shows multiple done/unknown panes. **Note:** `picode_purge` is a model tool, not a slash command.
-
-**Decision rule:**
-
-- Worker done + follow-up exists → dispatch follow-up (reuse worker)
-- Worker done + no follow-up → `cleanup_panes(force=true)` to close its idle pane, or leave it reusable
-- Worker done + unsure → let it sit; cheaper to check later than lose reusable worker
-
-Applies to **all** workers — builders, reviewers, scouts, testers, one-offs. Only exception: `runner` (long-lived by design).
-
-**Before spawning**, check `picode_panes` to see if an idle worker with the same role already exists. Reuse idle workers instead of spawning new ones. If no idle match, spawn fresh — don't hold dead panes open hoping to reuse them.
-
-**Panes first, tabs later (IMPORTANT):** Dead worker panes (stopped/unknown) block grid growth — `spawn_worker` can't split them and they prevent the sole-pane exception from firing, leading to false `tab_full` and premature tab creation. Before spawning into a tab with stopped/unknown panes, run `cleanup_panes()` to clear them. (`spawn_worker` auto-reclaims dead panes, but cleaning first avoids the issue and keeps `picode_panes()` readable.)
-
-**To check worker status:** `picode_panes()` returns all panes with status, role, and suggestion (REUSE / LEAVE / CLEANUP / CHECK):
-
-- `idle`/`done` + follow-up → reuse
-- `idle`/`done` + no follow-up → leave; batch-close later
-- `working` → leave alone, spawn new if needed
-- `blocked` → `picode_pane_read(pane_id=...)` to read output, may need input
-- `unknown`/`stopped` → cleanup candidate
+Before spawning into a crowded worker tab, clear eligible exited panes if they are taking up space. Use `picode_purge()` separately for stale Picode state. It skips threads with local debts or coordinator references by default. Use `force=true` only when intentionally forgetting a dead worker and reconciling those references.
 
 ### Keep the task moving
 
@@ -246,14 +214,14 @@ If worker owes reply and not sent one in 5–10 minutes, worker may have answere
 
 1. Run `picode_panes()` to find the worker's pane_id and check its status
 2. Run `picode_pane_read(pane_id="<worker_pane_id>")` to read its terminal output
-3. If the plain-text output answers the request → mark obligation fulfilled and proceed
-4. If incomplete or missing → resend request with `picode_send(expects=true)` and remind worker to reply via `picode_send`, not plain text
+3. If the plain-text output answers the request, use it as evidence. When the worker is available, ask it to send a correlated reply for the original request ID so the obligation settles.
+4. If the output is incomplete, check the original request. If the worker can still act on it, send a status nudge as a plain note. Retry the assignment only when the original request cannot run.
 
 `picode_pane_read` gives you the worker's scrollback directly — no bash needed. Use `lines=120` for more context if default 80 isn't enough. Use `source="visible"` for just the current viewport, or `source="recent-unwrapped"` (default) for full scrollback.
 
 **Real-time pane events:** The coordinator receives `[picode-system]` notifications when a tracked worker pane closes or its process exits. If a worker pane closes while you await a reply, inspect the workspace before resuming or re-dispatching the remaining work. Check `picode_panes()` for status changes; if a worker is `done`, it may have finished without sending a reply — use `picode_pane_read` to recover the plain-text output.
 
-**Periodic sit-rep:** While you are idle and coordination is still in flight — a reply you are waiting on, an armed barrier, or a reply you owe — you receive `[picode-system] Periodic sit-rep:` every ~10 minutes (interval and empty-check cap are operator-set by `PICODE_SITREP_INTERVAL_MS` / `PICODE_SITREP_MAX_IDLE`). When nothing is in flight (workers finished and replied, no debts, no barriers) it stays silent — that is expected, not a stall. Run `picode_panes()` and `picode_status(tail=5)`. Check for: (1) zombie workers — `working` status but no recent reply or heartbeat, (2) stale barriers — expired deadlines from dead picodes. Act on real problems — close zombies via `cleanup_panes(pane_id=..., force=true)`, purge stale barriers via `picode_purge`, answer any reply you owe. Leave idle workers that already replied alone; they are reusable context, not clutter. Don't just report — fix what you find. Sit-reps stop on their own after a few consecutive checks turn up nothing, and start again by themselves when you or a teammate does something — never try to re-arm or work around them.
+**Periodic sit-rep:** While you are idle and coordination is still in flight, you receive `[picode-system] Periodic sit-rep:` about every 10 minutes. The operator can tune the interval and empty-check cap with `PICODE_SITREP_INTERVAL_MS` and `PICODE_SITREP_MAX_IDLE`. Check `picode_panes()`, `picode_list()`, and `picode_status(tail=5)` for stalled workers and expired waits. If a worker looks stalled but Rex reports it as working, inspect the pane and check the heartbeat. If the process has exited, preview targeted cleanup. Cancel a confirmed stale barrier with `picode_wait(action="cancel", ids=["<barrier id>"])` and use `picode_purge()` for stale worker state when appropriate. Answer any reply you owe and leave idle workers that already replied available for reuse. Sit-reps pause when there is nothing to check and resume automatically when coordination becomes active.
 
 ### Scale the workflow to the task
 

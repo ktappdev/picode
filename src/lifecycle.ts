@@ -216,7 +216,7 @@ export function registerLifecycle(pi: ExtensionAPI, store: PicodeStore, inbox: I
       // operator screen; Pi still fires before_agent_start for the triggered
       // run, so Picode's system-prompt sections are re-applied.
       const sitrep =
-        "[picode-system] Periodic sit-rep: coordination is still in flight. Run picode_panes(), picode_list(), and picode_status(tail=5). Check for: (1) zombie workers — working but no recent activity, (2) stale barriers — expired deadlines from dead picodes. Act on real problems — close zombie panes (cleanup_panes), purge stale barriers (picode_purge), answer any reply you owe. Leave idle workers that already replied alone: they are reusable context, not clutter. Don't just report.";
+        '[picode-system] Periodic sit-rep: coordination is still in flight. Run picode_panes(), picode_list(), and picode_status(tail=5). Inspect stalled workers and check their heartbeat. For exited processes, preview targeted cleanup_panes before closing. Cancel stale barriers from stopped workers with picode_wait(action="cancel"). Answer any reply you owe. Leave idle workers that already replied available for reuse.';
       pi.sendMessage(
         { customType: "picode-system", content: sitrep, display: true, details: {} },
         { triggerTurn: true, deliverAs: "followUp" },

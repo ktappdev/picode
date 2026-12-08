@@ -2,6 +2,13 @@
 
 All notable changes to picode are documented here. Format follows [Keep a Changelog](https://keepachangelog.com/).
 
+## [0.10.1] — 2026-12-08
+
+### Fixed
+
+- Preserve the original request during delayed worker delivery and show parallel dispatch to distinct workers with the returned envelope IDs.
+- Document when Rex splits the coordinator pane and align cleanup and sit-rep instructions with Rex process guards.
+
 ## [0.10.0] — 2026-12-07
 
 ### Changed
