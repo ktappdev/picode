@@ -1,6 +1,6 @@
 {
   "name": "@kentaylorappdev/picode",
-  "version": "0.9.1",
+  "version": "0.10.0",
   "description": "Cross-picode communication extension for pi coding agent — independent threads that coordinate work, share state, and converse without losing context",
   "license": "MIT",
   "keywords": [
@@ -19,7 +19,6 @@
     "integrations",
     "examples",
     "themes",
-    "skills",
     "THREAD-MODEL.md"
   ],
   "type": "module",
@@ -29,9 +28,6 @@
     ],
     "themes": [
       "./themes"
-    ],
-    "skills": [
-      "./skills"
     ]
   },
   "peerDependencies": {

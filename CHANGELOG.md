@@ -2,6 +2,12 @@
 
 All notable changes to picode are documented here. Format follows [Keep a Changelog](https://keepachangelog.com/).
 
+## [0.10.0] — 2026-12-07
+
+### Changed
+
+- **Breaking: Rex-only coordinator runtime.** Herdr terminal integration has been removed; run coordinators in Rex and unset `PICODE_RUNTIME=herdr` or set it to `rex`. Existing Herdr-era Picode data and legacy work archives remain in place; terminal panes are not migrated automatically.
+
 ## [0.9.1] — 2026-12-07
 
 ### Fixed

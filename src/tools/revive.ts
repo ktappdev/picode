@@ -1,6 +1,5 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
-import { execSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 import type { PicodeStore } from "../core/types";
@@ -9,40 +8,15 @@ import { deriveAreaCached, headMovedSince } from "../core/worker-ledger";
 import { resolveModelForRole } from "../core/model-config";
 import { deadlineFromSeconds } from "../core/time";
 import type { Inbox } from "../inbox";
-import {
-  belongsToWorkspace,
-  err,
-  extractRole,
-  isProtectedTabLabel,
-  isValidPaneId,
-  quietCallRenderer,
-  quietToolResult,
-  shellQuote,
-  tabLabelMap,
-} from "./shared";
+import { err, quietCallRenderer, quietToolResult } from "./shared";
 import {
   buildWorkerLaunchArgs,
-  buildWorkerLaunchCommand,
-  fetchSnapshot,
-  getSplitTarget,
   resolveTheme,
   rexTabFull,
   rexWorkerTab,
   rexWorkerTarget,
 } from "./spawn";
 import { getRexRuntime, waitForRexWorker } from "../runtime/rex";
-
-function herdr(args: string): string {
-  return execSync(`herdr ${args}`, { encoding: "utf-8", timeout: 15_000 });
-}
-
-function herdrJson(args: string): Record<string, unknown> {
-  try {
-    return JSON.parse(herdr(args)) as Record<string, unknown>;
-  } catch {
-    return {};
-  }
-}
 
 function isPidAlive(pid: number): boolean {
   try {
@@ -65,56 +39,7 @@ function validatePicodeId(id: string): string | null {
   return null;
 }
 
-/** Find a pane still sitting there labeled for this picode with no live agent
- *  on it — the residue of a closed pane whose worker process already exited.
- *  Reclaiming it keeps the layout compact instead of splitting a fresh one. */
-function findDeadPane(
-  panes: Array<Record<string, unknown>>,
-  workspaceId: string,
-  currentPaneId: string,
-  picodeId: string,
-  protectedTabIds: Set<string>,
-): string | null {
-  for (const pane of panes) {
-    const paneId = (pane.pane_id as string) || "";
-    if (!paneId || paneId === currentPaneId) continue;
-    if (pane.workspace_id !== workspaceId) continue;
-    if (protectedTabIds.has((pane.tab_id as string) || "")) continue;
-
-    const label = (pane.label as string) || "";
-    if (extractRole(label).toLowerCase() !== picodeId.toLowerCase()) continue;
-
-    // The id is interpolated into shell commands below, so it must be
-    // shape-checked rather than trusted (mirrors the split-result check).
-    if (!isValidPaneId(paneId)) continue;
-
-    // Same rule as spawn.ts's empty-pane reclaim: no agent attached at all.
-    // A pane whose agent is merely idle/done still has a live process, and
-    // launching over it would clobber a running worker.
-    const agent = pane.agent as string | null;
-    if (agent) continue;
-
-    const terminalId = (pane.terminal_id as string) || "";
-    if (!terminalId) continue;
-
-    // A stale script left in the pane would intercept the launch text, so
-    // only claim a pane with nothing running in the foreground.
-    try {
-      const info = (
-        herdrJson(`pane process-info --pane ${paneId}`).result as
-          Record<string, unknown> | undefined
-      )?.process_info as Record<string, unknown> | undefined;
-      const foreground = (info?.foreground_processes as Array<Record<string, unknown>>) || [];
-      if (foreground.length > 0) continue;
-    } catch {
-      continue; // can't verify — don't claim it
-    }
-    return paneId;
-  }
-  return null;
-}
-
-/** Revive a stopped worker: split (or reclaim) a pane, resume its own Pi
+/** Revive a stopped worker: split a pane, resume its own Pi
  *  session, and hand it the continuation with full tools, its mailbox, its
  *  handoff note, and whatever replies it still owed.
  *
@@ -149,7 +74,7 @@ export function registerReviveTool(pi: ExtensionAPI, store: PicodeStore, inbox: 
       tab: Type.Optional(
         Type.String({
           description:
-            "Tab to revive into (e.g. w1:t3). Default: current tab. Returns tab_full=true when the tab has no room — call picode_tab_create then retry.",
+            "Exact Rex window ID to revive into (copy it from picode_panes() or picode_tab_create()). Default: current tab. Returns tab_full=true when the tab has no room — call picode_tab_create then retry.",
         }),
       ),
       direction: Type.Optional(
@@ -286,140 +211,36 @@ export function registerReviveTool(pi: ExtensionAPI, store: PicodeStore, inbox: 
         revivedAt: state.lastSeen,
       };
       let newPaneId: string;
-      let reclaimed = false;
       let launchWarning: string | undefined;
       const rex = getRexRuntime(pi);
-      if (rex) {
-        try {
-          const snapshot = rex.snapshot();
-          // A parallel revive might have made a pane but not yet registered
-          // its PID. Never start a second writer against the same file.
-          for (const pane of snapshot.panes) {
-            if (pane.owner?.kind !== "worker" || pane.owner.picodeId !== picodeId) continue;
-            if (!rex.process(pane.pane_id).exited) {
-              return err(
-                `Picode "${picodeId}" already has a live or starting Rex pane. Inspect it before retrying.`,
-              );
-            }
-          }
-          const tabId = rexWorkerTab(snapshot, params.tab);
-          const target = rexWorkerTarget(rex, snapshot, role, tabId);
-          if (!target)
-            return rexTabFull(tabId, snapshot.panes.filter(pane => pane.tab_id === tabId).length);
-          newPaneId = rex.split(
-            target.paneId,
-            params.direction || target.direction,
-            rex.cwd,
-            false,
-            buildWorkerLaunchArgs(launchOptions),
-            { kind: "worker", picodeId },
-          );
-          launchWarning = await waitForRexWorker(rex, newPaneId, store, picodeId, _signal);
-        } catch (error) {
-          return err(`Rex worker revival failed: ${String(error)}`);
-        }
-      } else {
-        const paneId = process.env.HERDR_PANE_ID;
-        const workspaceId = process.env.HERDR_WORKSPACE_ID;
-        if (!paneId || !workspaceId) {
-          return err("revive_closed_session requires a coordinator running in a Herdr pane.");
-        }
-
-        const targetTabId = params.tab || process.env.HERDR_TAB_ID || "";
-        if (!targetTabId) {
-          return err("No tab id — HERDR_TAB_ID not set and no tab param given.");
-        }
-        if (!isValidPaneId(targetTabId)) {
-          return err(`Invalid tab_id "${targetTabId}" — expected Herdr format like w1:t3.`);
-        }
-        if (!belongsToWorkspace(targetTabId, workspaceId)) {
-          return err(
-            `tab_id ${targetTabId} is outside current herdr workspace ${workspaceId}. Use an exact tab id from picode_panes().`,
-          );
-        }
-
-        const snapshot = fetchSnapshot();
-        if (!snapshot) return err("Failed to fetch herdr snapshot — is herdr running?");
-
-        const protectedTabIds = new Set<string>();
-        const tabLabels = tabLabelMap(snapshot.tabs);
-        for (const [tabId, label] of tabLabels) {
-          if (isProtectedTabLabel(label)) protectedTabIds.add(tabId);
-        }
-        if (
-          protectedTabIds.has(targetTabId) ||
-          isProtectedTabLabel(tabLabels.get(targetTabId) || "")
-        ) {
-          return err(
-            `Tab ${targetTabId} is user-owned ("don't close") — refusing to revive into it.`,
-          );
-        }
-
-        try {
-          const dead = findDeadPane(snapshot.panes, workspaceId, paneId, picodeId, protectedTabIds);
-          if (dead) {
-            newPaneId = dead;
-            reclaimed = true;
-          } else {
-            const target = getSplitTarget(paneId, workspaceId, role, targetTabId, snapshot);
-            if (!target) {
-              const paneCount = snapshot.panes.filter(
-                p => p.workspace_id === workspaceId && p.tab_id === targetTabId && p.agent_status,
-              ).length;
-              const full = {
-                ok: false,
-                tab_full: true,
-                tab_id: targetTabId,
-                pane_count: paneCount,
-                message: `Tab ${targetTabId} is full (${paneCount} panes, none with room to split). Call picode_tab_create() then retry with the new tab_id.`,
-              };
-              return {
-                content: [{ type: "text" as const, text: JSON.stringify(full) }],
-                details: full,
-              };
-            }
-            if (params.direction) target.direction = params.direction;
-            const split = herdrJson(
-              `pane split ${target.paneId} --direction ${target.direction} --no-focus`,
+      if (!rex) return err("revive_closed_session requires a registered Rex runtime.");
+      try {
+        const snapshot = rex.snapshot();
+        // A parallel revive might have made a pane but not yet registered
+        // its PID. Never start a second writer against the same file.
+        for (const pane of snapshot.panes) {
+          if (pane.owner?.kind !== "worker" || pane.owner.picodeId !== picodeId) continue;
+          if (!rex.process(pane.pane_id).exited) {
+            return err(
+              `Picode "${picodeId}" already has a live or starting Rex pane. Inspect it before retrying.`,
             );
-            const splitPane = (split.result as Record<string, unknown>)?.pane as
-              Record<string, unknown> | undefined;
-            newPaneId = splitPane?.pane_id as string;
-            // The id goes straight into `herdr pane rename`/`run` args, so a
-            // malformed value must not be
-            // interpolated just because herdr returned it.
-            if (!newPaneId || !isValidPaneId(newPaneId)) {
-              return err(`herdr pane split returned no usable pane_id: ${JSON.stringify(split)}`);
-            }
           }
-
-          // Label it for this picode so the worker is findable even if it dies
-          // again before its own startup renames the pane.
-          herdr(`pane rename ${newPaneId} "${picodeId}"`);
-
-          // Claiming a pane that still has a stale process in it would swallow
-          // the launch text — findDeadPane checks for that, but a race is
-          // possible, so send a harmless Ctrl-C first.
-          if (reclaimed) {
-            try {
-              herdr(`pane send-keys ${newPaneId} C-c`);
-            } catch {
-              // Non-fatal — there may be nothing to interrupt.
-            }
-          }
-
-          const launch = buildWorkerLaunchCommand(launchOptions);
-          herdr(`pane run ${newPaneId} ${shellQuote(launch)}`);
-        } catch (e) {
-          return err(`revive_closed_session failed while starting the pane: ${String(e)}`);
         }
-
-        try {
-          herdr(`wait agent-status ${newPaneId} --status idle --timeout 30000`);
-        } catch {
-          launchWarning =
-            "The revived worker did not report idle within 30s — it may still be starting.";
-        }
+        const tabId = rexWorkerTab(snapshot, params.tab);
+        const target = rexWorkerTarget(rex, snapshot, role, tabId);
+        if (!target)
+          return rexTabFull(tabId, snapshot.panes.filter(pane => pane.tab_id === tabId).length);
+        newPaneId = rex.split(
+          target.paneId,
+          params.direction || target.direction,
+          rex.cwd,
+          false,
+          buildWorkerLaunchArgs(launchOptions),
+          { kind: "worker", picodeId },
+        );
+        launchWarning = await waitForRexWorker(rex, newPaneId, store, picodeId, _signal);
+      } catch (error) {
+        return err(`Rex worker revival failed: ${String(error)}`);
       }
 
       // The mailbox is durable, so the envelope is safe to send even before
@@ -442,7 +263,7 @@ export function registerReviveTool(pi: ExtensionAPI, store: PicodeStore, inbox: 
       const result = {
         ok: true,
         pane_id: newPaneId,
-        reused_pane: reclaimed,
+        reused_pane: false,
         ...risk,
         task_sent: Boolean(task),
         queued_mail_waiting: queued,

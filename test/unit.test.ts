@@ -26,7 +26,6 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { execFile, execFileSync, spawnSync } from "node:child_process";
 import { promisify } from "node:util";
-import { createServer } from "node:net";
 import type {
   AgentToolResult,
   ExtensionAPI,
@@ -44,9 +43,6 @@ import {
 } from "../src/inbox";
 import { DEADLINE_EXPIRY_GRACE_MS } from "../src/inbox";
 import {
-  belongsToWorkspace,
-  effectiveAgentStatus,
-  extractPaneInfo,
   isProtectedTabLabel,
   quietCallRenderer,
   quietToolResult,
@@ -59,7 +55,6 @@ import {
   solePaneInTab,
   resolveThinking,
   isCoordinatorLabel,
-  pollWorkerRegistration,
 } from "../src/tools/spawn";
 import {
   readThinkingConfig,
@@ -69,7 +64,7 @@ import {
 import { validateLabel } from "../src/tools/tab-create";
 import { purgeStalePcodes } from "../src/tools/purge";
 import { registerLifecycle, extractFirstLine } from "../src/lifecycle";
-import { getListenerHandle, setListenerHandle, startHerdrListener } from "../src/herdr/listener";
+import { getRexRuntime, setRexRuntime, waitForRexWorker } from "../src/runtime/rex";
 import { deadlineFromSeconds } from "../src/core/time";
 import { checkBodySize, MAX_BODY_BYTES } from "../src/tools/messaging";
 import { registerTools } from "../src/tools/index";
@@ -358,6 +353,7 @@ function makeLifecycleHarness(dir: string) {
   const userMessages: string[] = [];
   const titles: string[] = [];
   const notifications: { text: string; level?: string }[] = [];
+  const shutdowns: string[] = [];
   const registeredThreadTools = [
     "picode_status",
     "picode_list",
@@ -398,8 +394,15 @@ function makeLifecycleHarness(dir: string) {
   const store = createPicodeStore(stubPi);
   const inbox = createInbox(store, stubPi);
   registerLifecycle(stubPi, store, inbox);
-  // session_start starts a watcher + heartbeat; the top-level afterEach
-  // closes them so the runner can exit.
+  // Every lifecycle installs a process listener, even if it never activates.
+  // Close it after each test, including when an assertion fails.
+  let shutdown = false;
+  lifecycleCleanups.push(async () => {
+    if (!shutdown) {
+      shutdown = true;
+      await handlers.session_shutdown?.({ reason: "quit" }, makeCtx());
+    }
+  });
   openStores.push(store);
 
   function makeCtx(entries: LifecycleEntry[] = [], header?: { parentSession?: string }) {
@@ -418,6 +421,9 @@ function makeLifecycleHarness(dir: string) {
         getHeader: () => header ?? null,
       },
       isIdle: () => true,
+      // The coordinator runtime gate shuts the session down; a fake without
+      // this would throw out of the handler instead of recording the refusal.
+      shutdown: () => shutdowns.push("ctx.shutdown"),
     } as unknown as ExtensionContext;
   }
 
@@ -426,10 +432,12 @@ function makeLifecycleHarness(dir: string) {
     inbox,
     dir,
     notifications,
+    shutdowns,
     setFlag(name: string, value: string | boolean) {
       flags[name] = value;
     },
     fire(event: string, ctx: unknown, payload: unknown = {}) {
+      if (event === "session_shutdown") shutdown = true;
       return handlers[event]?.(payload, ctx);
     },
     makeCtx,
@@ -441,30 +449,143 @@ function makeLifecycleHarness(dir: string) {
       return activeTools;
     },
     registeredThreadTools,
+    pi: stubPi,
   };
+}
+
+/** A stand-in `rex` executable on PATH. `RexRuntime` shells out at
+ *  construction (`whoami`) and on every snapshot (`session inspect`), so the
+ *  only way to exercise the coordinator's real runtime wiring without a live
+ *  Rex session is a fake binary. It answers those two calls with one tiled
+ *  tab holding the coordinator's own block, and exits `events` immediately so
+ *  no long-lived child process is left behind. */
+function installFakeRexCli(binDir: string) {
+  mkdirSync(binDir, { recursive: true });
+  const layout = JSON.stringify({
+    session_id: REX_SESSION_ID,
+    windows: [
+      {
+        window_id: REX_TAB_ID,
+        label: "main",
+        layers: [
+          {
+            kind: "tiled",
+            layout: { block_id: REX_BLOCK_ID, rect: [0, 0, 1, 1] },
+            blocks: [{ block_id: REX_BLOCK_ID, creator_name: "com.superlogical.terminal" }],
+          },
+        ],
+      },
+    ],
+  });
+  const script = `#!/bin/sh
+case "$*" in
+  *whoami*) echo '${JSON.stringify({ block_id: REX_BLOCK_ID, session_id: REX_SESSION_ID })}' ;;
+  *"session inspect"*) echo '${layout}' ;;
+  *events*) exit 0 ;;
+  *) echo '{}' ;;
+esac
+`;
+  writeFileSync(join(binDir, "rex"), script, { mode: 0o755 });
+  const previous = process.env.PATH;
+  process.env.PATH = `${binDir}:${previous ?? ""}`;
+  return () => {
+    if (previous === undefined) delete process.env.PATH;
+    else process.env.PATH = previous;
+  };
+}
+
+/** Boot a coordinator session the way a real Rex launch does: a valid
+ *  `REX_BLOCK`, a `rex` CLI on PATH that answers `whoami`/`session inspect`,
+ *  and a live lifecycle registration. Returns the harness plus a cleanup for
+ *  PATH and the session's own handles. */
+function setupCoordinator(h: ReturnType<typeof makeLifecycleHarness>) {
+  process.env.REX_BLOCK = REX_BLOCK_ID;
+  const restorePath = installFakeRexCli(join(tmpDir, "bin"));
+  h.setFlag("picode-id", "coordinator");
+  h.setFlag("picode-role", "coordinator");
+  let closed = false;
+  const close = async () => {
+    if (closed) return;
+    closed = true;
+    try {
+      await h.fire("session_shutdown", h.makeCtx(), { reason: "quit" });
+    } finally {
+      h.store.stopHeartbeat();
+      h.store.stopWatcher();
+      restorePath();
+      delete process.env.REX_BLOCK;
+    }
+  };
+  lifecycleCleanups.push(close);
+  return close;
 }
 
 let tmpDir: string;
 
-/** Herdr env inherited from the developer's shell. When this suite runs from
- *  inside a Herdr pane — which is how picode is normally developed — these are
- *  already set. A test that flips `HERDR_ENV` to "1" to satisfy the
- *  coordinator's must-run-in-herdr guard then *also* satisfies
- *  `startHerdrListener`'s guard (which additionally requires
- *  HERDR_WORKSPACE_ID), opening a real `net.Socket` subscription to the live
- *  daemon. Nothing closes it, so libuv stays alive and `node --test` never
- *  exits — after reporting every test green. Parked here so the suite is
- *  hermetic wherever it runs: a test must opt in explicitly, never inherit. */
-const HERDR_ENV_KEYS = [
-  "HERDR_ENV",
-  "HERDR_WORKSPACE_ID",
-  "HERDR_PANE_ID",
-  "HERDR_TAB_ID",
-  "HERDR_SOCKET_PATH",
-  "REX_BLOCK",
-  "PICODE_RUNTIME",
-] as const;
-let savedHerdrEnv: Record<string, string | undefined> = {};
+/** Fake Rex runtimes registered on a harness `pi`, unregistered in afterEach. */
+const fakeRuntimes: ExtensionAPI[] = [];
+
+/** Register a stand-in Rex runtime for a harness. No `rex` CLI call is made:
+ *  every method the tools touch is supplied by the caller. */
+function useFakeRex(pi: ExtensionAPI, runtime: Record<string, unknown>): void {
+  setRexRuntime(pi, runtime as never);
+  fakeRuntimes.push(pi);
+}
+
+/** A coordinator-shaped fake Rex runtime: a verified block/session identity, a
+ *  single-pane snapshot (the coordinator's own pane), and inert lifecycle
+ *  hooks. Anything not supplied throws, so a test that reaches an
+ *  unexpected Rex call fails loudly instead of silently passing. */
+const REX_BLOCK_ID = "block:11111111-1111-1111-1111-111111111111";
+const REX_SESSION_ID = "session:22222222-2222-2222-2222-222222222222";
+const REX_TAB_ID = "window:33333333-3333-3333-3333-333333333333";
+
+/** The minimum snapshot shape the Rex-backed tools read: one tab holding the
+ *  coordinator's own pane. */
+function baseSnapshot() {
+  const pane = {
+    pane_id: REX_BLOCK_ID,
+    tab_id: REX_TAB_ID,
+    workspace_id: REX_SESSION_ID,
+    label: "coordinator",
+    terminal_id: REX_BLOCK_ID,
+    cwd: "/tmp",
+  };
+  return {
+    current: pane,
+    panes: [pane],
+    tabs: [{ tab_id: REX_TAB_ID, label: "main", managed: false }],
+    rectMap: new Map([[REX_BLOCK_ID, { x: 0, y: 0, width: 1, height: 1 }]]),
+    layouts: [],
+  };
+}
+
+function fakeCoordinatorRex(overrides: Record<string, unknown> = {}) {
+  const block = REX_BLOCK_ID;
+  const session = REX_SESSION_ID;
+  const snapshot = baseSnapshot();
+  return {
+    paneId: block,
+    workspaceId: session,
+    cwd: "/tmp",
+    trackedPaneCount: 0,
+    snapshot: () => snapshot,
+    startupCleanup: () => {},
+    watch: () => () => {},
+    renameSelf: () => {},
+    ...overrides,
+  };
+}
+
+/** Runtime identity inherited from the developer's shell. Picode is normally
+ *  developed inside a Rex block, so `REX_BLOCK` is already set here. A test
+ *  that leaves it in place silently selects the Rex runtime and, from a
+ *  coordinator, reaches for the live `rex` CLI — which is both slow and a
+ *  real mutation of the operator's session. `PICODE_RUNTIME` is just as bad:
+ *  an inherited value bypasses the auto-detection these tests assert on.
+ *  Parked here so every test starts unmanaged and must opt in explicitly. */
+const RUNTIME_ENV_KEYS = ["REX_BLOCK", "PICODE_RUNTIME"] as const;
+let savedRuntimeEnv: Record<string, string | undefined> = {};
 let savedQuietEnv: string | undefined;
 
 /** Stores whose lifecycle wiring a test has started. `session_start` opens a
@@ -473,12 +594,13 @@ let savedQuietEnv: string | undefined;
  *  hold libuv handles, so leaving them open keeps the runner alive after the
  *  last test has passed. Tracked here so afterEach closes them. */
 const openStores: PicodeStore[] = [];
+const lifecycleCleanups: Array<() => Promise<void>> = [];
 
 beforeEach(() => {
   tmpDir = mkdtempSync(join(tmpdir(), "pi-picode-unit-"));
-  savedHerdrEnv = {};
-  for (const key of HERDR_ENV_KEYS) {
-    savedHerdrEnv[key] = process.env[key];
+  savedRuntimeEnv = {};
+  for (const key of RUNTIME_ENV_KEYS) {
+    savedRuntimeEnv[key] = process.env[key];
     delete process.env[key];
   }
   // Same hermeticity for the quiet-screen switch: never inherit a
@@ -492,8 +614,9 @@ beforeEach(() => {
   clearInterruptPreempt();
 });
 
-afterEach(() => {
-  for (const [key, value] of Object.entries(savedHerdrEnv)) {
+afterEach(async () => {
+  for (const cleanup of lifecycleCleanups.splice(0).reverse()) await cleanup();
+  for (const [key, value] of Object.entries(savedRuntimeEnv)) {
     if (value === undefined) delete process.env[key];
     else process.env[key] = value;
   }
@@ -508,72 +631,20 @@ afterEach(() => {
     store.stopWatcher();
     store.stopHeartbeat();
   }
-  // Belt-and-suspenders for any test that starts the listener itself. The
-  // handle is not reachable from the store — lifecycle.ts holds it in its own
-  // closure and stops it only on session_shutdown, which these tests never
-  // fire. stop() clears the socket and both of the listener's timers.
-  getListenerHandle()?.stop();
-  setListenerHandle(null);
+  // `setRexRuntime` is module state keyed by the `pi` object: a harness that
+  // registered a fake runtime must not leak it into a later test.
+  for (const pi of fakeRuntimes.splice(0)) setRexRuntime(pi);
   rmSync(tmpDir, { recursive: true, force: true });
 });
 
 // --- tests ---------------------------------------------------------------
 
-describe("Herdr listener injection funnel", () => {
-  it("routes one tracked pane close through inbox as urgent; ignores inert events", async () => {
-    const h = makeHarness(tmpDir);
-    const configDir = join(tmpDir, "herdr-config");
-    mkdirSync(configDir, { recursive: true });
-    const socketPath = join(configDir, "herdr.sock");
-    const previousConfig = process.env.HERDR_CONFIG_PATH;
-    process.env.HERDR_ENV = "1";
-    process.env.HERDR_WORKSPACE_ID = "workspace-1";
-    process.env.HERDR_CONFIG_PATH = configDir;
-    const server = createServer(connection => {
-      connection.on("data", () => {
-        connection.write(
-          [
-            JSON.stringify({
-              event: "pane_status_changed",
-              data: { workspace_id: "workspace-1", pane_id: "pane-inert" },
-            }),
-            JSON.stringify({
-              event: "pane_closed",
-              data: { workspace_id: "workspace-1", pane_id: "pane-dead" },
-            }),
-            "",
-          ].join("\n"),
-        );
-      });
-    });
-    await new Promise<void>(resolve => server.listen(socketPath, resolve));
-    const realNow = Date.now;
-    let timeOffset = 0;
-    let stopListener: (() => void) | undefined;
-    try {
-      // The listener deliberately ignores events during its initial 5-second grace.
-      Date.now = () => realNow() + timeOffset;
-      const listener = startHerdrListener(h.inbox, h.ctx, "workspace-1");
-      stopListener = listener.stop;
-      timeOffset = 6_000;
-      listener.trackPane("pane-inert");
-      listener.trackPane("pane-dead");
-      const deadline = realNow() + 2_000;
-      while (h.calls.length === 0 && realNow() < deadline) {
-        await new Promise(resolve => setTimeout(resolve, 10));
-      }
-      assert.strictEqual(h.calls.length, 1);
-      assert.match(h.calls[0].content, /Pane pane-dead .* was closed/);
-      assert.strictEqual(h.calls[0].options?.deliverAs, "steer");
-    } finally {
-      stopListener?.();
-      Date.now = realNow;
-      await new Promise<void>(resolve => server.close(() => resolve()));
-      if (previousConfig === undefined) delete process.env.HERDR_CONFIG_PATH;
-      else process.env.HERDR_CONFIG_PATH = previousConfig;
-    }
-  });
-
+describe("inbox injection funnel", () => {
+  // These six cases exercise `inbox.inject()` — the single funnel every
+  // wake-up source (dead-pane notices, sit-reps, deadline nudges, drained
+  // envelopes) goes through. They were grouped under the retired Herdr
+  // listener because it was the original caller; the funnel itself is
+  // runtime-independent, so only the socket-driven first case was deleted.
   it("holds and coalesces injections while compaction closes the gate", () => {
     const h = makeHarness(tmpDir);
     h.inbox.noteCompactionStart();
@@ -2076,72 +2147,6 @@ describe("inbox: checkDeadlines auto-expire (barriers + obligations)", () => {
   });
 });
 
-describe("tools/shared: effectiveAgentStatus heartbeat cross-check", () => {
-  // effectiveAgentStatus reads .picode/picodes/<id>/state.json from
-  // process.cwd(); the harness seeds state.json under tmpDir, so chdir
-  // into tmpDir for these tests and restore after.
-  let origCwd: string;
-  beforeEach(() => {
-    origCwd = process.cwd();
-  });
-  afterEach(() => {
-    process.chdir(origCwd);
-  });
-
-  it("overrides working → unknown when the picode heartbeat is stale (zombie)", () => {
-    const dir = mkdtempSync(join(tmpdir(), "eff-1-"));
-    process.chdir(dir);
-    const picodeDir = join(dir, ".picode", "picodes", "scout", "inbox", "processed");
-    mkdirSync(picodeDir, { recursive: true });
-    const statePath = join(dir, ".picode", "picodes", "scout", "state.json");
-    writeFileSync(
-      statePath,
-      JSON.stringify(
-        baseState("scout", { lastSeen: new Date(Date.now() - STALE_MS - 5_000).toISOString() }),
-      ),
-    );
-    assert.strictEqual(effectiveAgentStatus("working", "scout"), "unknown");
-  });
-
-  it("keeps working when the heartbeat is fresh (live worker)", () => {
-    const dir = mkdtempSync(join(tmpdir(), "eff-2-"));
-    process.chdir(dir);
-    const picodeDir = join(dir, ".picode", "picodes", "builder", "inbox", "processed");
-    mkdirSync(picodeDir, { recursive: true });
-    const statePath = join(dir, ".picode", "picodes", "builder", "state.json");
-    writeFileSync(
-      statePath,
-      JSON.stringify(baseState("builder", { lastSeen: new Date().toISOString() })),
-    );
-    assert.strictEqual(effectiveAgentStatus("working", "builder"), "working");
-  });
-
-  it("passes idle/done/unknown/stopped through unchanged (no heartbeat check needed)", () => {
-    const dir = mkdtempSync(join(tmpdir(), "eff-3-"));
-    process.chdir(dir);
-    // No state.json at all — fail-open must still pass these through.
-    for (const s of ["idle", "done", "unknown", "stopped"]) {
-      assert.strictEqual(effectiveAgentStatus(s, "ghost"), s);
-    }
-  });
-
-  it("fail-open: returns herdr status when state.json is missing for working", () => {
-    const dir = mkdtempSync(join(tmpdir(), "eff-4-"));
-    process.chdir(dir);
-    // No state.json — can't prove stale, so don't override.
-    assert.strictEqual(effectiveAgentStatus("working", "missing"), "working");
-  });
-
-  it("fail-open: returns herdr status when state.json is corrupt", () => {
-    const dir = mkdtempSync(join(tmpdir(), "eff-5-"));
-    process.chdir(dir);
-    const picodeDir = join(dir, ".picode", "picodes", "broken", "inbox", "processed");
-    mkdirSync(picodeDir, { recursive: true });
-    writeFileSync(join(dir, ".picode", "picodes", "broken", "state.json"), "{ not json");
-    assert.strictEqual(effectiveAgentStatus("working", "broken"), "working");
-  });
-});
-
 describe("Errata 3: heartbeat coalesces its sources into one inject (§7.5)", () => {
   it("the shared-array batch ships drain + deadline nudge in a single user message when idle", async () => {
     const h = makeHarness(tmpDir);
@@ -2325,26 +2330,88 @@ describe("lifecycle: opt-in gate (§2.3)", () => {
     h.store.stopWatcher();
   });
 
+  // The coordinator gate is what makes "run inside Rex" enforceable instead of
+  // advisory. It must fire BEFORE any durable state or pane work, so a
+  // standalone coordination attempt leaves no half-created .picode/ directory.
+  it("refuses a coordinator with no Rex identity before creating any state", async () => {
+    const h = makeLifecycleHarness(tmpDir);
+    h.setFlag("picode-id", "coordinator");
+    h.setFlag("picode-role", "coordinator");
+    await h.fire("session_start", h.makeCtx());
+    assert.match(
+      h.notifications.at(-1)?.text ?? "",
+      /Coordinator must run inside Rex/,
+      "the operator must be told why the session is shutting down",
+    );
+    assert.strictEqual(h.notifications.at(-1)?.level, "error");
+    assert.strictEqual(h.shutdowns.length, 1, "the session must shut down, not run unmanaged");
+    assert.strictEqual(getRexRuntime(h.pi), undefined, "no runtime may be registered");
+    const result = await h.fire("before_agent_start", h.makeCtx(), {
+      systemPrompt: "original prompt",
+    });
+    assert.strictEqual(result, undefined, "shutdown must not add Picode prompt rules");
+    assert.ok(!existsSync(join(tmpDir, ".picode")), "later hooks must not create state");
+  });
+
+  it("refuses a resumed coordinator identity before creating state", async () => {
+    const h = makeLifecycleHarness(tmpDir);
+    const ctx = h.makeCtx([
+      { type: "custom", customType: "picode-identity", data: { id: "coordinator" } },
+    ]);
+    await h.fire("session_start", ctx);
+    assert.match(h.notifications.at(-1)?.text ?? "", /Coordinator must run inside Rex/);
+    assert.strictEqual(h.shutdowns.length, 1);
+    assert.ok(!existsSync(join(tmpDir, ".picode")));
+  });
+
+  it("refuses a coordinator whose PICODE_RUNTIME names the retired Herdr runtime", async () => {
+    process.env.PICODE_RUNTIME = "herdr";
+    const h = makeLifecycleHarness(tmpDir);
+    h.setFlag("picode-id", "coordinator");
+    h.setFlag("picode-role", "coordinator");
+    await h.fire("session_start", h.makeCtx());
+    assert.match(h.notifications.at(-1)?.text ?? "", /no longer supported/);
+    assert.strictEqual(h.shutdowns.length, 1, "the session must shut down, not limp on");
+    assert.ok(!existsSync(join(tmpDir, ".picode")));
+  });
+
+  it("lets a standalone worker run without any runtime identity", async () => {
+    // Workers are supported outside Rex: no gate applies, and the store is
+    // initialized normally. This is the supported standalone path the
+    // coordinator gate must not accidentally close.
+    const h = makeLifecycleHarness(tmpDir);
+    h.setFlag("picode-id", "scout");
+    h.setFlag("picode-role", "scout");
+    await h.fire("session_start", h.makeCtx());
+    assert.ok(existsSync(join(tmpDir, ".picode", "picodes", "scout", "state.json")));
+    assert.deepStrictEqual(h.notifications, [], "no runtime complaint for a worker");
+    h.store.stopHeartbeat();
+    h.store.stopWatcher();
+  });
+
   it("coordinator startup restores obligations without replaying archived work", async () => {
-    const prev = process.env.HERDR_ENV;
-    process.env.HERDR_ENV = "1";
-    process.env.HERDR_PANE_ID = "test-pane";
-    try {
-      const h = makeLifecycleHarness(tmpDir);
-      h.setFlag("picode-id", "coordinator");
-      h.setFlag("picode-role", "coordinator");
+    const h = makeLifecycleHarness(tmpDir);
+    const stop = setupCoordinator(h);
+    {
       h.store.picodesRootDir = join(tmpDir, ".picode", "picodes");
       mkdirSync(join(h.store.picodesRootDir, "coordinator"), { recursive: true });
       writeFileSync(
         join(h.store.picodesRootDir, "coordinator", "journal.md"),
         journalEntry(nowStamp(), "ship the lexer").trim() + "\n",
       );
-      h.store.obligations.push({
-        id: "coord/o1",
-        to: "builder",
-        summary: "build lexer",
-        sentAt: new Date().toISOString(),
-      });
+      writeFileSync(
+        join(h.store.picodesRootDir, "coordinator", "state.json"),
+        JSON.stringify({
+          obligations: [
+            {
+              id: "coord/o1",
+              to: "builder",
+              summary: "build lexer",
+              sentAt: new Date().toISOString(),
+            },
+          ],
+        }),
+      );
       await h.fire("session_start", h.makeCtx());
       await new Promise(r => setImmediate(r));
       // Full resume context rides in the collapsed picode-system message…
@@ -2357,11 +2424,7 @@ describe("lifecycle: opt-in gate (§2.3)", () => {
       assert.strictEqual(h.userMessages.length, 0);
       assert.strictEqual(h.sentMessages[0].options?.triggerTurn, false);
       assert.strictEqual(h.sentMessages[0].options?.deliverAs, undefined);
-      h.store.stopHeartbeat();
-      h.store.stopWatcher();
-    } finally {
-      if (prev === undefined) delete process.env.HERDR_ENV;
-      else process.env.HERDR_ENV = prev;
+      await stop();
     }
   });
 
@@ -2382,12 +2445,10 @@ describe("lifecycle: opt-in gate (§2.3)", () => {
   });
 
   it("archived work alone never injects or wakes a coordinator", async () => {
-    const prev = process.env.HERDR_ENV;
-    process.env.HERDR_ENV = "1";
-    process.env.HERDR_PANE_ID = "test-pane";
-    try {
-      const h = makeLifecycleHarness(tmpDir);
-      h.setFlag("picode-id", "coordinator");
+    const h = makeLifecycleHarness(tmpDir);
+    const stop = setupCoordinator(h);
+    {
+      h.store.picodesRootDir = join(tmpDir, ".picode", "picodes");
       h.setFlag("picode-role", "coordinator");
       h.store.picodesRootDir = join(tmpDir, ".picode", "picodes");
       mkdirSync(join(h.store.picodesRootDir, "coordinator"), { recursive: true });
@@ -2400,11 +2461,7 @@ describe("lifecycle: opt-in gate (§2.3)", () => {
       // No startup primer: the coordinator waits for an operator prompt.
       assert.strictEqual(h.sentMessages.length, 0);
       assert.strictEqual(h.userMessages.length, 0, "startup must not wake coordinator");
-      h.store.stopHeartbeat();
-      h.store.stopWatcher();
-    } finally {
-      if (prev === undefined) delete process.env.HERDR_ENV;
-      else process.env.HERDR_ENV = prev;
+      await stop();
     }
   });
 
@@ -2461,12 +2518,10 @@ describe("lifecycle: opt-in gate (§2.3)", () => {
   });
 
   it("keeps the prompt free of any roster — worker lifecycle must never move the head", async () => {
-    const prevHerdr = process.env.HERDR_ENV;
-    process.env.HERDR_ENV = "1";
-    process.env.HERDR_PANE_ID = "test-pane";
-    try {
-      const h = makeLifecycleHarness(tmpDir);
-      h.setFlag("picode-id", "coordinator");
+    const h = makeLifecycleHarness(tmpDir);
+    const stop = setupCoordinator(h);
+    {
+      h.store.picodesRootDir = join(tmpDir, ".picode", "picodes");
       h.setFlag("picode-role", "coordinator");
       const ctx = h.makeCtx();
       await h.fire("session_start", ctx);
@@ -2530,11 +2585,7 @@ describe("lifecycle: opt-in gate (§2.3)", () => {
         second.picode,
         "worker spawn/stop/age must leave the rules byte-identical",
       );
-      h.store.stopHeartbeat();
-      h.store.stopWatcher();
-    } finally {
-      if (prevHerdr === undefined) delete process.env.HERDR_ENV;
-      else process.env.HERDR_ENV = prevHerdr;
+      await stop();
     }
   });
 });
@@ -2607,27 +2658,24 @@ describe("core: bounded sit-rep policy", () => {
 });
 
 describe("lifecycle: bounded sit-reps", () => {
+  let restorePath: (() => void) | undefined;
   /** Fires session_start as a coordinator with a fast sit-rep interval and a
-   *  stubbed pane count. Before the stub goes in, the herdr listener that
-   *  session_start just started is stopped: the sit-rep policy needs a pane
-   *  count, not a live socket subscription (or its reconnect timer). */
+   *  fake Rex runtime reporting one tracked pane. The sit-rep policy needs a
+   *  pane count and a Rex session, not a live terminal. */
   async function sitrepHarness(maxIdle: number) {
-    process.env.HERDR_ENV = "1";
-    process.env.HERDR_PANE_ID = "test-pane";
-    process.env.HERDR_WORKSPACE_ID = "w-test";
+    process.env.REX_BLOCK = REX_BLOCK_ID;
     process.env.PICODE_SITREP_INTERVAL_MS = "1000";
     process.env.PICODE_SITREP_MAX_IDLE = String(maxIdle);
+    restorePath = installFakeRexCli(join(tmpDir, "bin"));
     const h = makeLifecycleHarness(tmpDir);
     h.setFlag("picode-id", "coordinator");
     h.setFlag("picode-role", "coordinator");
+    lifecycleCleanups.push(() => closeSitrepHarness(h));
     await h.fire("session_start", h.makeCtx());
-    getListenerHandle()?.stop();
-    setListenerHandle({
-      stop: () => {},
-      trackPane: () => {},
-      untrackPane: () => {},
-      trackedPaneCount: () => 1,
-    });
+    // The sit-rep policy counts panes the runtime tracks; nothing was spawned
+    // here, so make the fake report one tracked pane.
+    const rex = getRexRuntime(h.pi)!;
+    Object.defineProperty(rex, "trackedPaneCount", { get: () => 1 });
     return h;
   }
 
@@ -2641,11 +2689,18 @@ describe("lifecycle: bounded sit-reps", () => {
   }
 
   /** Restore the sit-rep knobs and close the handles the harness opened. */
-  function closeSitrepHarness(h: ReturnType<typeof makeLifecycleHarness>) {
-    h.store.stopHeartbeat();
-    h.store.stopWatcher();
-    for (const key of ["PICODE_SITREP_INTERVAL_MS", "PICODE_SITREP_MAX_IDLE"]) {
-      delete process.env[key];
+  async function closeSitrepHarness(h: ReturnType<typeof makeLifecycleHarness>) {
+    if (!restorePath) return;
+    try {
+      await h.fire("session_shutdown", h.makeCtx(), { reason: "quit" });
+    } finally {
+      h.store.stopHeartbeat();
+      h.store.stopWatcher();
+      restorePath?.();
+      restorePath = undefined;
+      for (const key of ["PICODE_SITREP_INTERVAL_MS", "PICODE_SITREP_MAX_IDLE"]) {
+        delete process.env[key];
+      }
     }
   }
 
@@ -2662,7 +2717,7 @@ describe("lifecycle: bounded sit-reps", () => {
         0,
         "idle panes are not a reason to run a full agent turn",
       );
-      closeSitrepHarness(h);
+      await closeSitrepHarness(h);
     } finally {
       mock.timers.reset();
     }
@@ -2693,7 +2748,7 @@ describe("lifecycle: bounded sit-reps", () => {
       await h.fire("input", h.makeCtx(), { source: "prompt" });
       tick();
       assert.strictEqual(sitreps().length, 4, "operator input re-arms the timer");
-      closeSitrepHarness(h);
+      await closeSitrepHarness(h);
     } finally {
       mock.timers.reset();
     }
@@ -2716,7 +2771,7 @@ describe("lifecycle: bounded sit-reps", () => {
       h.inbox.onInjected?.([{ text: "[request from boss] status?", urgency: "low" }]);
       mock.timers.tick(1000);
       assert.strictEqual(sitreps().length, pausedAt + 1);
-      closeSitrepHarness(h);
+      await closeSitrepHarness(h);
     } finally {
       mock.timers.reset();
     }
@@ -2735,7 +2790,7 @@ describe("lifecycle: bounded sit-reps", () => {
         !existsSync(issueJournalPath(tmpDir)),
         "papercuts are explicit, not auto-generated",
       );
-      closeSitrepHarness(h);
+      await closeSitrepHarness(h);
     } finally {
       mock.timers.reset();
     }
@@ -4510,11 +4565,11 @@ describe("system-prompt: picode_send contract is in every worker template", () =
     new URL("../src/prompts/worker-base.md", import.meta.url),
     "utf-8",
   );
-  // src/prompts/herdr/coordinator.md is the only coordinator prompt: a
-  // standalone session emits the same file, so there is no second variant to
-  // drift out of sync.
-  const coordinatorHerdr = readFileSync(
-    new URL("../src/prompts/herdr/coordinator.md", import.meta.url),
+  // src/prompts/coordinator.md is the only coordinator prompt: a standalone
+  // session emits the same file, so there is no second variant to drift out of
+  // sync.
+  const coordinatorPrompt = readFileSync(
+    new URL("../src/prompts/coordinator.md", import.meta.url),
     "utf-8",
   );
   it("WORKER_BASE_RULES mentions the communication contract and 'picode_send' reply path", () => {
@@ -4540,7 +4595,7 @@ describe("system-prompt: picode_send contract is in every worker template", () =
     );
   });
   it("the coordinator prompt carries the shared coordination contract", () => {
-    for (const [name, coordinator] of [["herdr", coordinatorHerdr]] as const) {
+    for (const [name, coordinator] of [["coordinator", coordinatorPrompt]] as const) {
       assert.match(coordinator, /Worker silent\? Check their pane/, `${name}`);
       assert.ok(
         coordinator.includes("answered in plain text instead of via"),
@@ -4565,10 +4620,11 @@ describe("system-prompt: picode_send contract is in every worker template", () =
       assert.match(coordinator, /Do NOT use `wait=true` per send for parallel work/, name);
     }
   });
-  it("the shared coordinator prompt scopes pane tools to Herdr or Rex", () => {
-    assert.match(coordinatorHerdr, /current Herdr workspace or Rex session/);
-    assert.doesNotMatch(coordinatorHerdr, /TUIOS_SESSION/);
-    assert.match(coordinatorHerdr, /tab_full=true/);
+  it("the coordinator prompt scopes pane tools to the current Rex session", () => {
+    assert.match(coordinatorPrompt, /scoped to the current Rex session/);
+    assert.doesNotMatch(coordinatorPrompt, /TUIOS_SESSION/);
+    assert.doesNotMatch(coordinatorPrompt, /Herdr/);
+    assert.match(coordinatorPrompt, /tab_full=true/);
   });
 });
 
@@ -4614,216 +4670,190 @@ describe("tools/messaging: checkBodySize (picode_send body-size guard)", () => {
   });
 });
 
-describe("tools/pane-read: picode_pane_read validation (no herdr needed)", () => {
-  // These tests exercise the validation paths that fail before reaching
-  // execSync("herdr ..."), so they work without a real Herdr session.
-  // The happy path requires a live Herdr pane and is covered by E2E.
+describe("tools/pane-read: picode_pane_read validation", () => {
+  // Validation paths that fail before any `rex` CLI call, so they need no
+  // live Rex session. The happy path needs a real pane and stays in E2E.
+  const other = "block:44444444-4444-4444-4444-444444444444";
 
-  it("refuses to run outside Herdr (HERDR_ENV not set)", async () => {
+  function rexHarness() {
     const h = makeHarness(tmpDir);
-    const origEnv = process.env.HERDR_ENV;
-    delete process.env.HERDR_ENV;
-    try {
-      const r = await callTool(h, "picode_pane_read", { pane_id: "w1:p2" });
-      assert.strictEqual(r.details.ok, false);
-      assert.match(r.content[0].text, /HERDR_ENV not set/);
-    } finally {
-      if (origEnv !== undefined) process.env.HERDR_ENV = origEnv;
-    }
+    useFakeRex(h.pi, fakeCoordinatorRex({ read: () => "pane text" }));
+    return h;
+  }
+
+  it("requires a registered Rex runtime", async () => {
+    const h = makeHarness(tmpDir);
+    const r = await callTool(h, "picode_pane_read", { pane_id: other });
+    assert.strictEqual(r.details.ok, false);
+    assert.match(r.content[0].text, /requires a registered Rex runtime/);
   });
 
   it("rejects empty pane_id", async () => {
-    const h = makeHarness(tmpDir);
-    process.env.HERDR_ENV = "1";
-    try {
-      const r = await callTool(h, "picode_pane_read", { pane_id: "" });
-      assert.strictEqual(r.details.ok, false);
-      assert.match(r.content[0].text, /pane_id is required/);
-    } finally {
-      delete process.env.HERDR_ENV;
-    }
+    const r = await callTool(rexHarness(), "picode_pane_read", { pane_id: "" });
+    assert.strictEqual(r.details.ok, false);
+    assert.match(r.content[0].text, /pane_id is required/);
   });
 
   it("rejects reading its own pane", async () => {
-    const h = makeHarness(tmpDir);
-    process.env.HERDR_ENV = "1";
-    process.env.HERDR_PANE_ID = "w1:p1";
-    try {
-      const r = await callTool(h, "picode_pane_read", { pane_id: "w1:p1" });
-      assert.strictEqual(r.details.ok, false);
-      assert.match(r.content[0].text, /own pane/);
-    } finally {
-      delete process.env.HERDR_ENV;
-      delete process.env.HERDR_PANE_ID;
-    }
+    const h = rexHarness();
+    const r = await callTool(h, "picode_pane_read", { pane_id: REX_BLOCK_ID });
+    assert.strictEqual(r.details.ok, false);
+    assert.match(r.content[0].text, /own pane/);
+  });
+
+  it("rejects ids that are not Rex block ids", async () => {
+    const r = await callTool(rexHarness(), "picode_pane_read", { pane_id: "w1:p2" });
+    assert.strictEqual(r.details.ok, false);
+    assert.match(r.content[0].text, /Invalid pane_id/);
   });
 
   it("rejects invalid source", async () => {
-    const h = makeHarness(tmpDir);
-    process.env.HERDR_ENV = "1";
-    process.env.HERDR_PANE_ID = "w1:p1";
-    try {
-      const r = await callTool(h, "picode_pane_read", {
-        pane_id: "w1:p2",
-        source: "bogus",
-      });
-      assert.strictEqual(r.details.ok, false);
-      assert.match(r.content[0].text, /source must be one of/);
-    } finally {
-      delete process.env.HERDR_ENV;
-      delete process.env.HERDR_PANE_ID;
-    }
+    const r = await callTool(rexHarness(), "picode_pane_read", {
+      pane_id: other,
+      source: "bogus",
+    });
+    assert.strictEqual(r.details.ok, false);
+    assert.match(r.content[0].text, /source must be one of/);
   });
 
   it("rejects invalid format", async () => {
-    const h = makeHarness(tmpDir);
-    process.env.HERDR_ENV = "1";
-    process.env.HERDR_PANE_ID = "w1:p1";
-    try {
-      const r = await callTool(h, "picode_pane_read", {
-        pane_id: "w1:p2",
-        format: "xml",
-      });
-      assert.strictEqual(r.details.ok, false);
-      assert.match(r.content[0].text, /format must be/);
-    } finally {
-      delete process.env.HERDR_ENV;
-      delete process.env.HERDR_PANE_ID;
-    }
+    const r = await callTool(rexHarness(), "picode_pane_read", {
+      pane_id: other,
+      format: "xml",
+    });
+    assert.strictEqual(r.details.ok, false);
+    assert.match(r.content[0].text, /format must be/);
   });
 
   it("rejects lines out of range", async () => {
-    const h = makeHarness(tmpDir);
-    process.env.HERDR_ENV = "1";
-    process.env.HERDR_PANE_ID = "w1:p1";
-    try {
-      const r = await callTool(h, "picode_pane_read", {
-        pane_id: "w1:p2",
-        lines: 0,
-      });
-      assert.strictEqual(r.details.ok, false);
-      assert.match(r.content[0].text, /lines must be between/);
-    } finally {
-      delete process.env.HERDR_ENV;
-      delete process.env.HERDR_PANE_ID;
-    }
-  });
-
-  it("rejects pane IDs from another workspace", async () => {
-    const h = makeHarness(tmpDir);
-    process.env.HERDR_ENV = "1";
-    process.env.HERDR_WORKSPACE_ID = "w1";
-    try {
-      const r = await callTool(h, "picode_pane_read", { pane_id: "w2:p2" });
-      assert.strictEqual(r.details.ok, false);
-      assert.match(r.content[0].text, /outside current Herdr workspace/);
-    } finally {
-      delete process.env.HERDR_ENV;
-      delete process.env.HERDR_WORKSPACE_ID;
-    }
+    const r = await callTool(rexHarness(), "picode_pane_read", { pane_id: other, lines: 0 });
+    assert.strictEqual(r.details.ok, false);
+    assert.match(r.content[0].text, /lines must be between/);
   });
 });
 
-describe("tools/panes: workspace lock (no herdr needed)", () => {
-  it("rejects a workspace filter outside current workspace", async () => {
+describe("tools/panes: workspace lock", () => {
+  it("requires a registered Rex runtime", async () => {
+    const r = await callTool(makeHarness(tmpDir), "picode_panes", {});
+    assert.strictEqual(r.details.ok, false);
+    assert.match(r.content[0].text, /requires a registered Rex runtime/);
+  });
+
+  it("rejects a workspace filter outside the current Rex session", async () => {
     const h = makeHarness(tmpDir);
-    process.env.HERDR_ENV = "1";
-    process.env.HERDR_WORKSPACE_ID = "w1";
-    try {
-      const r = await callTool(h, "picode_panes", { workspace: "w2" });
-      assert.strictEqual(r.details.ok, false);
-      assert.match(r.content[0].text, /outside current Herdr workspace/);
-    } finally {
-      delete process.env.HERDR_ENV;
-      delete process.env.HERDR_WORKSPACE_ID;
-    }
-  });
-
-  it("recognizes IDs with exact workspace prefix", () => {
-    assert.ok(belongsToWorkspace("w1:p2", "w1"));
-    assert.ok(!belongsToWorkspace("w10:p2", "w1"));
-    assert.ok(!belongsToWorkspace("w2:p2", "w1"));
-  });
-
-  it("unwraps Herdr pane-get responses and rejects error payloads", () => {
-    const pane = { pane_id: "w1:p2", workspace_id: "w1" };
-    assert.deepStrictEqual(extractPaneInfo({ result: { pane } }), pane);
-    assert.deepStrictEqual(extractPaneInfo({ result: pane }), pane);
-    assert.strictEqual(extractPaneInfo({ result: { error: "not found" } }), null);
+    useFakeRex(
+      h.pi,
+      fakeCoordinatorRex({ snapshot: () => ({ ...baseSnapshot(), panes: [], tabs: [] }) }),
+    );
+    const r = await callTool(h, "picode_panes", { workspace: "session:other" });
+    assert.strictEqual(r.details.ok, false);
+    assert.match(r.content[0].text, /outside current Rex session/);
   });
 });
 
-describe("tools/cleanup-panes: targeted pane_id validation (no herdr needed)", () => {
-  // Tests the targeted-mode validation paths that fail before execSync.
-  it("refuses to close its own pane even with pane_id", async () => {
+describe("tools/cleanup-panes: targeted pane_id validation", () => {
+  it("requires a registered Rex runtime", async () => {
     const h = makeHarness(tmpDir);
     h.store.role = "coordinator";
-    process.env.HERDR_WORKSPACE_ID = "w1";
-    process.env.HERDR_PANE_ID = "w1:p1";
-    try {
-      const r = await callTool(h, "cleanup_panes", { pane_id: "w1:p1" });
-      assert.strictEqual(r.details.ok, false);
-      assert.match(r.content[0].text, /own pane/);
-    } finally {
-      delete process.env.HERDR_WORKSPACE_ID;
-      delete process.env.HERDR_PANE_ID;
-    }
+    const r = await callTool(h, "cleanup_panes", { pane_id: "block:x" });
+    assert.strictEqual(r.details.ok, false);
+    assert.match(r.content[0].text, /requires a registered Rex runtime/);
   });
 
-  it("refuses to close a pane from another workspace", async () => {
+  it("rejects ids that are not Rex block ids", async () => {
     const h = makeHarness(tmpDir);
     h.store.role = "coordinator";
-    process.env.HERDR_WORKSPACE_ID = "w1";
-    try {
-      const r = await callTool(h, "cleanup_panes", { pane_id: "w2:p2" });
-      assert.strictEqual(r.details.ok, false);
-      assert.match(r.content[0].text, /outside current Herdr workspace/);
-    } finally {
-      delete process.env.HERDR_WORKSPACE_ID;
-    }
+    useFakeRex(h.pi, fakeCoordinatorRex({ canClose: () => false, closeOwnedPane: () => {} }));
+    const r = await callTool(h, "cleanup_panes", { pane_id: "w1:p2" });
+    assert.strictEqual(r.details.ok, false);
+    assert.match(r.content[0].text, /Use the exact Rex pane ID/);
+  });
+
+  it("rejects a pane that is not in the current Rex session", async () => {
+    const h = makeHarness(tmpDir);
+    h.store.role = "coordinator";
+    useFakeRex(h.pi, fakeCoordinatorRex({}));
+    const r = await callTool(h, "cleanup_panes", {
+      pane_id: "block:44444444-4444-4444-4444-444444444444",
+    });
+    assert.strictEqual(r.details.ok, false);
+    assert.match(r.content[0].text, /not in the current Rex session/);
+  });
+
+  it("never closes a pane the Rex runtime refuses as live or unowned", async () => {
+    const h = makeHarness(tmpDir);
+    h.store.role = "coordinator";
+    let closed = 0;
+    useFakeRex(
+      h.pi,
+      fakeCoordinatorRex({
+        canClose: () => false,
+        closeOwnedPane: () => {
+          closed++;
+        },
+        snapshot: () => ({
+          ...baseSnapshot(),
+          panes: [
+            {
+              pane_id: "block:44444444-4444-4444-4444-444444444444",
+              tab_id: "window:33333333-3333-3333-3333-333333333333",
+              workspace_id: "session:22222222-2222-2222-2222-222222222222",
+              label: "builder",
+              terminal_id: "block:44444444-4444-4444-4444-444444444444",
+              owner: { kind: "worker", picodeId: "builder" },
+              cwd: "/tmp",
+            },
+          ],
+        }),
+      }),
+    );
+    const r = await callTool(h, "cleanup_panes", {
+      pane_id: "block:44444444-4444-4444-4444-444444444444",
+    });
+    assert.strictEqual(r.details.ok, false);
+    assert.match(r.content[0].text, /Rex cleanup refused/);
+    assert.strictEqual(closed, 0, "a refused pane must never be closed");
   });
 });
 
-describe("tools/tab-close: workspace lock (no herdr needed)", () => {
-  it("refuses to close a tab from another workspace", async () => {
+describe("tools/tab-close: coordinator-only + Rex guard", () => {
+  it("is coordinator-only", async () => {
     const h = makeHarness(tmpDir);
-    h.store.role = "coordinator";
-    process.env.HERDR_WORKSPACE_ID = "w1";
-    try {
-      const r = await callTool(h, "picode_tab_close", { tab_id: "w2:t2" });
-      assert.strictEqual(r.details.ok, false);
-      assert.match(r.content[0].text, /outside current Herdr workspace/);
-    } finally {
-      delete process.env.HERDR_WORKSPACE_ID;
-    }
+    const r = await callTool(h, "picode_tab_close", { tab_id: "window:x" });
+    assert.strictEqual(r.details.ok, false);
+    assert.match(r.content[0].text, /coordinator-only/);
   });
-});
 
-describe("tools/spawn: workspace lock (no herdr needed)", () => {
-  it("refuses to spawn into a tab from another workspace", async () => {
+  it("requires a registered Rex runtime", async () => {
     const h = makeHarness(tmpDir);
     h.store.role = "coordinator";
-    process.env.HERDR_ENV = "1";
-    process.env.HERDR_WORKSPACE_ID = "w1";
-    process.env.HERDR_PANE_ID = "w1:p1";
-    process.env.HERDR_TAB_ID = "w1:t1";
-    try {
-      const r = await callTool(h, "spawn_worker", { role: "scout", tab: "w2:t2" });
-      assert.strictEqual(r.details.ok, false);
-      assert.match(r.content[0].text, /outside current Herdr workspace/);
-    } finally {
-      delete process.env.HERDR_ENV;
-      delete process.env.HERDR_WORKSPACE_ID;
-      delete process.env.HERDR_PANE_ID;
-      delete process.env.HERDR_TAB_ID;
-    }
+    const r = await callTool(h, "picode_tab_close", { tab_id: "window:x" });
+    assert.strictEqual(r.details.ok, false);
+    assert.match(r.content[0].text, /requires a registered Rex runtime/);
+  });
+
+  it("surfaces the Rex refusal for an unowned tab", async () => {
+    const h = makeHarness(tmpDir);
+    h.store.role = "coordinator";
+    useFakeRex(h.pi, {
+      ...fakeCoordinatorRex(),
+      closeOwnedTab: () => {
+        throw new Error(
+          "Refusing to close the coordinator tab, an unowned tab, or a protected tab.",
+        );
+      },
+    });
+    const r = await callTool(h, "picode_tab_close", {
+      tab_id: "window:44444444-4444-4444-4444-444444444444",
+    });
+    assert.strictEqual(r.details.ok, false);
+    assert.match(r.content[0].text, /Rex tab close failed/);
+    assert.match(r.content[0].text, /an unowned tab, or a protected tab/);
   });
 });
 
 describe("tools/spawn: coordinator pane label", () => {
   it("recognizes the coordinator through the picode badge and role emoji", () => {
-    // The badge added to every picode pane must not defeat the hard "never
-    // split the coordinator" guard.
     assert.strictEqual(isCoordinatorLabel("📬 picode ⚪ coordinator"), true);
     assert.strictEqual(isCoordinatorLabel("⚪ coordinator"), true);
     assert.strictEqual(isCoordinatorLabel("coordinator"), true);
@@ -4833,128 +4863,46 @@ describe("tools/spawn: coordinator pane label", () => {
   });
 });
 
-describe("tools/cleanup-panes: WORKER_ROLE_PATTERN", () => {
-  // Verify the regex matches suffixed roles and new roles.
-  // We test the pattern indirectly via the module's behavior — but since
-  // the pattern is module-internal, we verify via a re-declaration match.
-  const pattern =
-    /^(builder|reviewer|tester|worker|scout|bug-hunter|designer|planner|runner|visionary|gauntlet|explorer)(-[0-9]+)?$/i;
-
-  it("matches base roles", () => {
-    assert.ok(pattern.test("builder"));
-    assert.ok(pattern.test("worker"));
-    assert.ok(pattern.test("scout"));
-    assert.ok(pattern.test("bug-hunter"));
-  });
-
-  it("matches suffixed roles (worker-1, builder-2, etc.)", () => {
-    assert.ok(pattern.test("worker-1"));
-    assert.ok(pattern.test("worker-12"));
-    assert.ok(pattern.test("builder-2"));
-    assert.ok(pattern.test("scout-3"));
-  });
-
-  it("matches new roles (planner, runner, visionary, explorer)", () => {
-    assert.ok(pattern.test("planner"));
-    assert.ok(pattern.test("runner"));
-    assert.ok(pattern.test("visionary"));
-    assert.ok(pattern.test("explorer"));
-    assert.ok(pattern.test("gauntlet"));
-    assert.ok(pattern.test("gauntlet-3"));
-  });
-
-  it("rejects non-worker roles", () => {
-    assert.ok(!pattern.test("coordinator"));
-    assert.ok(!pattern.test("admin"));
-    assert.ok(!pattern.test(""));
-  });
-
-  it("rejects invalid suffixes", () => {
-    assert.ok(!pattern.test("worker-abc"));
-    assert.ok(!pattern.test("worker--1"));
-  });
-});
-
-describe("tools/cleanup-panes: targeted close skips role check", () => {
-  // When pane_id is explicitly provided, cleanup_panes should NOT refuse
-  // to close panes with empty/non-worker labels. Dead panes lose labels.
-  // This test verifies the validation path: we mock herdr to return a pane
-  // with empty label and unknown status, and expect it to proceed (not error).
-  //
-  // We can't easily mock execSync here, so we verify the behavior indirectly:
-  // the targeted path no longer checks WORKER_ROLE_PATTERN, so a pane with
-  // label "" should NOT produce the "does not match a worker role" error.
-  // Instead it should either close or error on a different check.
-  //
-  // Since we can't mock herdr pane get, we just verify the code path doesn't
-  // have the role check anymore by checking that the error message for a
-  // non-existent pane is "not found" (not "does not match").
-  it("does not check WORKER_ROLE_PATTERN for targeted pane_id", async () => {
+describe("tools/spawn: workspace lock", () => {
+  it("requires a registered Rex runtime", async () => {
     const h = makeHarness(tmpDir);
     h.store.role = "coordinator";
-    process.env.HERDR_WORKSPACE_ID = "w1";
-    process.env.HERDR_PANE_ID = "w1:p1";
-    try {
-      // Pane doesn't exist → herdr pane get fails → "not found" error
-      // If the role check still ran first, we'd never reach this path
-      // because empty label would trigger "does not match" error.
-      const r = await callTool(h, "cleanup_panes", { pane_id: "w1:pZZ" });
-      assert.strictEqual(r.details.ok, false);
-      // Should say "not found", NOT "does not match a worker role"
-      assert.match(r.content[0].text, /not found/);
-      assert.doesNotMatch(r.content[0].text, /does not match a worker role/);
-    } finally {
-      delete process.env.HERDR_WORKSPACE_ID;
-      delete process.env.HERDR_PANE_ID;
-    }
+    const r = await callTool(h, "spawn_worker", { role: "scout" });
+    assert.strictEqual(r.details.ok, false);
+    assert.match(r.content[0].text, /requires a registered Rex runtime/);
+  });
+
+  it("rejects a tab outside the current Rex session", async () => {
+    const h = makeHarness(tmpDir);
+    h.store.role = "coordinator";
+    useFakeRex(h.pi, fakeCoordinatorRex());
+    const r = await callTool(h, "spawn_worker", {
+      role: "scout",
+      tab: "window:44444444-4444-4444-4444-444444444444",
+    });
+    assert.strictEqual(r.details.ok, false);
+    assert.match(r.content[0].text, /exact tab ID in the current Rex session/);
   });
 });
 
-describe("tools/spawn: threadIdExists checks picode state", () => {
-  // Verify that threadIdExists detects picode-ids that exist in state.json
-  // even when pane labels are lost. We test this by creating a state.json
-  // with status=running and a dead PID, then verifying spawn auto-suffixes.
-  //
-  // Since threadIdExists is module-internal, we test via the public behavior:
-  // spawn_worker should auto-suffix when a picode-id is already running.
-  // We can't easily call spawn_worker without herdr, so we verify the logic
-  // by checking the state file detection directly.
-  it("detects running picode in state.json with live PID pattern", () => {
-    const picodesRoot = join(tmpDir, ".picode", "picodes", "builder-3");
-    mkdirSync(picodesRoot, { recursive: true });
-    // Use current process PID (always alive) to simulate running picode
-    writeFileSync(
-      join(picodesRoot, "state.json"),
-      JSON.stringify({ id: "builder-3", pid: process.pid, status: "running" }),
-    );
-    // Verify the state file exists and is readable
-    const s = JSON.parse(readFileSync(join(picodesRoot, "state.json"), "utf8"));
-    assert.strictEqual(s.status, "running");
-    assert.strictEqual(s.pid, process.pid);
+describe("tools/tab-create: label validation", () => {
+  it("requires a registered Rex runtime", async () => {
+    const h = makeHarness(tmpDir);
+    h.store.role = "coordinator";
+    const r = await callTool(h, "picode_tab_create", {});
+    assert.strictEqual(r.details.ok, false);
+    assert.match(r.content[0].text, /requires a registered Rex runtime/);
   });
 
-  it("treats dead PID in state.json as stale (not blocking)", () => {
-    const picodesRoot = join(tmpDir, ".picode", "picodes", "builder-dead");
-    mkdirSync(picodesRoot, { recursive: true });
-    // PID 999999 is extremely unlikely to exist
-    writeFileSync(
-      join(picodesRoot, "state.json"),
-      JSON.stringify({ id: "builder-dead", pid: 999999, status: "running" }),
-    );
-    // isPidAlive(999999) should return false
-    let alive = true;
-    try {
-      process.kill(999999, 0);
-    } catch (e: unknown) {
-      if (e instanceof Error && (e as NodeJS.ErrnoException).code === "ESRCH") {
-        alive = false;
-      }
-    }
-    assert.strictEqual(alive, false, "PID 999999 should not be alive");
+  it("rejects an invalid label before touching Rex", async () => {
+    const h = makeHarness(tmpDir);
+    h.store.role = "coordinator";
+    useFakeRex(h.pi, fakeCoordinatorRex());
+    const r = await callTool(h, "picode_tab_create", { label: "bad label!" });
+    assert.strictEqual(r.details.ok, false);
+    assert.match(r.content[0].text, /invalid label/);
   });
 });
-
-// ── Multi-tab helpers: countPanesInTab, solePaneInTab ──────────────
 
 describe("spawn: countPanesInTab", () => {
   const ws = "w1";
@@ -5748,31 +5696,63 @@ describe("tools/purge: pane-closed worker is purgeable (PC-005)", () => {
   });
 });
 
-describe("tools/spawn: pollWorkerRegistration (PC-002/PC-006)", () => {
-  it("returns true as soon as a state.json newer than the launch moment exists", async () => {
-    const root = join(tmpDir, ".picode", "picodes");
-    mkdirSync(join(root, "builder-fresh"), { recursive: true });
-    const since = Date.now();
-    writeFileSync(join(root, "builder-fresh", "state.json"), "{}");
-    assert.strictEqual(await pollWorkerRegistration(root, "builder-fresh", since, 5_000, 1), true);
+describe("tools/spawn: waitForRexWorker registration check (PC-002/PC-006)", () => {
+  it("returns immediately once the worker's own PID is registered", async () => {
+    const program = { pid: process.pid, exited: false, foregroundPid: process.pid, cwd: "/tmp" };
+    const rex = {
+      process: () => program,
+      status: () => "idle",
+    } as never;
+    const store = {
+      adapter: {
+        loadPicodeState: async () => ({ id: "builder", status: "running", pid: process.pid }),
+      },
+    } as never;
+    assert.strictEqual(await waitForRexWorker(rex, "block:x", store, "builder"), undefined);
   });
 
-  it("returns false when registration never appears within the timeout", async () => {
-    const root = join(tmpDir, ".picode", "picodes");
-    mkdirSync(root, { recursive: true });
-    assert.strictEqual(await pollWorkerRegistration(root, "builder-none", Date.now(), 0, 0), false);
-  });
-
-  it("ignores a pre-existing state.json older than the launch moment", async () => {
-    const root = join(tmpDir, ".picode", "picodes");
-    const dir = join(root, "builder-stale");
-    mkdirSync(dir, { recursive: true });
-    const statePath = join(dir, "state.json");
-    writeFileSync(statePath, "{}");
-    utimesSync(statePath, new Date(1000), new Date(1000));
-    assert.strictEqual(
-      await pollWorkerRegistration(root, "builder-stale", Date.now(), 0, 0),
-      false,
+  it("reports an early exit instead of waiting out the full timeout", async () => {
+    const rex = {
+      process: () => ({ pid: null, exited: true, foregroundPid: null, cwd: "/tmp" }),
+      status: () => "unknown",
+    } as never;
+    const store = { adapter: { loadPicodeState: async () => undefined } } as never;
+    assert.match(
+      (await waitForRexWorker(rex, "block:x", store, "builder")) ?? "",
+      /exited before registering/,
     );
+  });
+
+  it("reports a blocked worker rather than silently dispatching to it", async () => {
+    const rex = {
+      process: () => ({ pid: 999, exited: false, foregroundPid: 999, cwd: "/tmp" }),
+      status: () => "blocked",
+    } as never;
+    const store = { adapter: { loadPicodeState: async () => undefined } } as never;
+    assert.match(
+      (await waitForRexWorker(rex, "block:x", store, "builder")) ?? "",
+      /blocked before registering/,
+    );
+  });
+
+  it("never accepts another worker's registration that shares the pane", async () => {
+    const rex = {
+      process: () => ({ pid: 111, exited: false, foregroundPid: 111, cwd: "/tmp" }),
+      status: () => "idle",
+    } as never;
+    // A stale state.json owned by a different PID is not this worker joining.
+    const store = {
+      adapter: { loadPicodeState: async () => ({ id: "builder", status: "running", pid: 222 }) },
+    } as never;
+    const signal = AbortSignal.timeout(50);
+    let warned: string | undefined;
+    try {
+      warned = await waitForRexWorker(rex, "block:x", store, "builder", signal);
+    } catch (error) {
+      // The abort surfaces as a rejection; that alone proves it kept waiting.
+      assert.match(String(error), /abort/i);
+      return;
+    }
+    assert.match(warned ?? "", /did not register/);
   });
 });

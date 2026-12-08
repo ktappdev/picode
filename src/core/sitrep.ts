@@ -13,7 +13,7 @@
  *  activity (an operator message, a delivered envelope) to re-arm it.
  *
  *  Everything here is pure — no clock, no store, no I/O — so the policy is
- *  unit-testable without a herdr socket, a live timer, or a model call. */
+ *  unit-testable without a terminal runtime, a live timer, or a model call. */
 
 /** Consecutive unchanged checks tolerated before the timer stops itself.
  *  `0` disables the cap (poll forever — the behavior before this existed). */

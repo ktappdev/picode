@@ -71,14 +71,14 @@ function runPi(
       cwd,
       timeout: TIMEOUT,
       encoding: "utf8",
+      // A print-mode child is unmanaged: it must not inherit the developer's
+      // Rex identity, and `PICODE_RUNTIME` must stay unset — the only accepted
+      // values are "auto" and "rex", so an explicit "none" makes the extension
+      // notify an error and shut the session down at session_start.
       env: {
         ...process.env,
-        HERDR_ENV: "",
-        HERDR_WORKSPACE_ID: "",
-        HERDR_PANE_ID: "",
-        HERDR_TAB_ID: "",
-        HERDR_SOCKET_PATH: "",
-        PICODE_RUNTIME: "none",
+        PICODE_RUNTIME: "",
+        REX_BLOCK: "",
       },
     },
   );

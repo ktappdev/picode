@@ -504,7 +504,7 @@ describe("revive_closed_session guards", () => {
     text: string;
   }
 
-  /** Every refusal here happens before any Herdr call, so a `details.ok`
+  /** Every refusal here happens before any Rex call, so a `details.ok`
    *  true can only mean the tool never reached the pane logic — which is
    *  itself the assertion that dry_run and the guards terminate early. */
   function outcome(out: unknown): ToolResult {

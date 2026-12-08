@@ -4,54 +4,44 @@ import { detectRuntime } from "../src/runtime/detect";
 import { rexPaneDeath } from "../src/runtime/rex";
 import { getSplitTarget, rexWorkerTarget, type SnapshotData } from "../src/tools/spawn";
 
-// No real runtime environment is consulted in these tests. In particular,
-// never open the inherited Herdr daemon socket from a developer pane.
+// No real runtime environment is consulted in these tests. `REX_BLOCK` is
+// deliberately cleared: an inherited block id from the developer's own Rex
+// pane would otherwise make every "unmanaged" case select Rex.
 const clear = () => ({
-  HERDR_ENV: "",
-  HERDR_PANE_ID: "",
-  HERDR_WORKSPACE_ID: "",
-  HERDR_SOCKET_PATH: "",
   PICODE_RUNTIME: "",
   REX_BLOCK: "",
-  TUIOS_SOCKET: "",
-  TUIOS_SESSION: "",
-  TUIOS_PANE_ID: "",
 });
 
-describe("multiplexer selection", () => {
+describe("runtime selection", () => {
   it("leaves a standalone Pi session unmanaged", () =>
     assert.equal(detectRuntime(clear()), "none"));
-  it("preserves Herdr auto-detection", () =>
-    assert.equal(detectRuntime({ ...clear(), HERDR_ENV: "1", HERDR_PANE_ID: "w:p" }), "herdr"));
-  it("honours an explicit Herdr selection", () =>
-    assert.equal(
-      detectRuntime({ ...clear(), PICODE_RUNTIME: "herdr", HERDR_ENV: "1", HERDR_PANE_ID: "w:p" }),
-      "herdr",
-    ));
-  it("rejects an explicit Herdr selection with no pane identity", () =>
-    assert.throws(() => detectRuntime({ ...clear(), PICODE_RUNTIME: "herdr" }), /needs HERDR_ENV/));
   it("auto-selects Rex inside a Rex block", () =>
     assert.equal(detectRuntime({ ...clear(), REX_BLOCK: "block:id" }), "rex"));
-  it("refuses to guess when both terminal identities are present", () =>
-    assert.throws(
-      () =>
-        detectRuntime({ ...clear(), HERDR_ENV: "1", HERDR_PANE_ID: "w:p", REX_BLOCK: "block:id" }),
-      /Both Herdr and Rex/,
-    ));
-  it("lets explicit Rex selection resolve inherited Herdr identity", () =>
+  it("honours an explicit Rex selection", () =>
     assert.equal(
-      detectRuntime({
-        ...clear(),
-        PICODE_RUNTIME: "rex",
-        HERDR_ENV: "1",
-        HERDR_PANE_ID: "w:p",
-        REX_BLOCK: "block:id",
-      }),
+      detectRuntime({ ...clear(), PICODE_RUNTIME: "rex", REX_BLOCK: "block:id" }),
       "rex",
     ));
+  it("rejects an explicit Rex selection with no block identity", () =>
+    assert.throws(() => detectRuntime({ ...clear(), PICODE_RUNTIME: "rex" }), /needs REX_BLOCK/));
+
+  // Herdr coordinator support is retired: the selector must fail loudly rather
+  // than silently fall back to an unmanaged session the coordinator gate would
+  // then refuse with a misleading "not in Rex" message.
+  it("rejects the retired Herdr selection", () =>
+    assert.throws(
+      () => detectRuntime({ ...clear(), PICODE_RUNTIME: "herdr" }),
+      /no longer supported.*migrate to Rex/,
+    ));
+  it("does not select Herdr from inherited Herdr identity", () =>
+    assert.equal(
+      detectRuntime({ ...clear(), HERDR_ENV: "1", HERDR_PANE_ID: "w:p", REX_BLOCK: "" }),
+      "none",
+    ));
+
   // TUIOS is no longer a runtime. Its identity variables must not select
   // anything, and a stale PICODE_RUNTIME=tuios must fail loudly rather than
-  // silently falling back to Herdr control calls against a foreign socket.
+  // silently falling back to an unmanaged session.
   it("ignores TUIOS identity variables", () =>
     assert.equal(
       detectRuntime({

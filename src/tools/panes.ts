@@ -1,10 +1,7 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
-import { execSync } from "child_process";
 import {
   err,
-  extractRole,
-  effectiveAgentStatus,
   isProtectedTabLabel,
   quietCallRenderer,
   quietToolResult,
@@ -14,20 +11,6 @@ import { getRexRuntime } from "../runtime/rex";
 
 /** Statuses that mean the pane is still useful — don't close these. */
 const ACTIVE_STATUSES = new Set(["working", "idle", "done"]);
-
-function herdr(args: string): string {
-  return execSync(`herdr ${args}`, { encoding: "utf-8", timeout: 15_000 });
-}
-
-function herdrJson(args: string): Record<string, unknown> {
-  const raw = herdr(args);
-  try {
-    return JSON.parse(raw) as Record<string, unknown>;
-  } catch (e) {
-    console.error(`[picode_panes] herdr JSON parse failed for: ${args} — ${String(e)}`);
-    return {};
-  }
-}
 
 interface PaneSummary {
   pane_id: string;
@@ -69,63 +52,23 @@ export function registerPanesTool(pi: ExtensionAPI) {
     }),
     async execute(_id, params) {
       const rex = getRexRuntime(pi);
-      if (!rex && !process.env.HERDR_ENV) {
-        return err("HERDR_ENV not set — picode_panes only works inside Herdr panes.");
-      }
-
-      const workspaceId = rex?.workspaceId || process.env.HERDR_WORKSPACE_ID;
-      if (!workspaceId) {
-        return err("HERDR_WORKSPACE_ID not set — picode_panes requires a current workspace.");
-      }
+      if (!rex) return err("picode_panes requires a registered Rex runtime.");
+      const workspaceId = rex.workspaceId;
       if (params.workspace && params.workspace !== workspaceId) {
         return err(
-          `workspace "${params.workspace}" is outside current ${rex ? "Rex session" : "Herdr workspace"} "${workspaceId}". Picode pane tools are workspace-locked; omit workspace or use the exact current id.`,
+          `workspace "${params.workspace}" is outside current Rex session "${workspaceId}". Picode pane tools are workspace-locked; omit workspace or use the exact current id.`,
         );
       }
 
       try {
-        // One call gets everything: panes, layouts, agents, workspaces
-        const rexSnapshot = rex?.snapshot(true);
-        const snapshot = rexSnapshot ? undefined : herdrJson("api snapshot");
-        const snap =
-          ((snapshot?.result as Record<string, unknown> | undefined)?.snapshot as
-            Record<string, unknown> | undefined) || {};
+        const rexSnapshot = rex.snapshot(true);
+        const panes: Record<string, unknown>[] = rexSnapshot.panes;
+        const tabLabels = tabLabelMap(rexSnapshot.tabs);
+        const rectMap = rexSnapshot.rectMap;
 
-        const panes: Record<string, unknown>[] =
-          rexSnapshot?.panes ??
-          ((snap.panes as Record<string, unknown>[] | undefined) || []).filter(
-            p => (p.agent as string | undefined) !== undefined,
-          );
-
-        const layouts = (snap.layouts as Record<string, unknown>[]) || [];
-        const tabLabels = tabLabelMap(
-          rexSnapshot?.tabs ?? (snap.tabs as Record<string, unknown>[] | undefined) ?? [],
-        );
-
-        // Build a map of pane_id → rect from layouts
-        const rectMap =
-          rexSnapshot?.rectMap ??
-          new Map<string, { x: number; y: number; width: number; height: number }>();
-        for (const layout of layouts) {
-          const layoutPanes = (layout.panes as Record<string, unknown>[] | undefined) || [];
-          for (const lp of layoutPanes) {
-            const pid = lp.pane_id as string;
-            const r = lp.rect as Record<string, unknown> | undefined;
-            if (pid && r) {
-              rectMap.set(pid, {
-                x: Number(r.x) || 0,
-                y: Number(r.y) || 0,
-                width: Number(r.width) || 0,
-                height: Number(r.height) || 0,
-              });
-            }
-          }
-        }
-
-        // Always stay inside the coordinator's Herdr workspace.
-        let filtered = panes
+        let filtered: Record<string, unknown>[] = panes
           .filter(p => p.workspace_id === workspaceId)
-          .map(p => (rexSnapshot ? { ...p, agent_status: p.agent_status || "unknown" } : p));
+          .map(p => ({ ...p, agent_status: p.agent_status || "unknown" }));
         if (params.status) {
           filtered = filtered.filter(p => p.agent_status === params.status);
         }
@@ -133,14 +76,8 @@ export function registerPanesTool(pi: ExtensionAPI) {
         // Build summaries with suggestions
         const summaries: PaneSummary[] = filtered.map(p => {
           const label = (p.label as string) || "";
-          const herdrStatus = (p.agent_status as string) || "unknown";
+          const status = (p.agent_status as string) || "unknown";
           const paneId = (p.pane_id as string) || "";
-          // Cross-check picode heartbeat: herdr's working/blocked can be a
-          // lie when the worker process died without a clean shutdown.
-          // A stale heartbeat → override to unknown so the coordinator
-          // doesn't protect a zombie or skip reusing a dead pane.
-          const picodeId = extractRole(label);
-          const status = rexSnapshot ? herdrStatus : effectiveAgentStatus(herdrStatus, picodeId);
 
           // User-owned tabs (e.g. "don't close — frontend") are off-limits:
           // never suggest reuse or cleanup for panes inside them.
@@ -152,11 +89,11 @@ export function registerPanesTool(pi: ExtensionAPI) {
           let suggestion: string | undefined;
           if (inProtectedTab) {
             suggestion = 'OFF-LIMITS: user-owned tab ("don\'t close") — leave alone';
-          } else if (rexSnapshot && p.pane_id === rexSnapshot.current.pane_id) {
+          } else if (p.pane_id === rexSnapshot.current.pane_id) {
             suggestion = "Current pane — leave alone";
-          } else if (rexSnapshot && !p.owner) {
+          } else if (!p.owner) {
             suggestion = "Unmanaged by Picode — leave alone";
-          } else if (rexSnapshot && status === "unknown") {
+          } else if (status === "unknown") {
             suggestion = "Inspect before acting — activity has not been verified";
           } else if (ACTIVE_STATUSES.has(status)) {
             if (status === "idle" || status === "done") {
@@ -166,7 +103,7 @@ export function registerPanesTool(pi: ExtensionAPI) {
             }
           } else if (status === "blocked") {
             suggestion = "CHECK: blocked — may need input";
-          } else if (rexSnapshot && status === "error") {
+          } else if (status === "error") {
             suggestion = "CHECK: Pi reported an error — inspect output";
           } else {
             suggestion = "CLEANUP: not active, candidate for removal";
@@ -207,13 +144,7 @@ export function registerPanesTool(pi: ExtensionAPI) {
         lines.push("");
 
         for (const [wsId, wsPanes] of workspaces) {
-          const wsInfo = ((snap.workspaces as Record<string, unknown>[] | undefined) || []).find(
-            w => w.workspace_id === wsId,
-          );
-          const wsLabel = (wsInfo?.label as string) || wsId;
-          const wsStatus = (wsInfo?.agent_status as string) || "";
-
-          lines.push(`Workspace: ${wsLabel} (${wsId}) — ${wsStatus}`);
+          lines.push(`Workspace: ${wsId}`);
 
           // Group by tab
           const tabs = new Map<string, PaneSummary[]>();

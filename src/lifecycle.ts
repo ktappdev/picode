@@ -19,13 +19,6 @@ import {
 import { roleEmoji } from "./core/roles";
 import { resolveQuietTui, setQuietTui } from "./core/quiet-tui";
 import { purgeStalePcodes, referencedPicodeIds } from "./tools/purge";
-import { isProtectedTabLabel, tabLabelMap } from "./tools/shared";
-import {
-  startHerdrListener,
-  setListenerHandle,
-  getTrackedPaneCount,
-  type HerdrListenerHandle,
-} from "./herdr/listener";
 import { execSync } from "node:child_process";
 import { detectRuntime, type RuntimeKind } from "./runtime/detect";
 import { RexRuntime, setRexRuntime } from "./runtime/rex";
@@ -70,25 +63,6 @@ function restingState(store: PicodeStore, whenFree: PicodeState): PicodeState {
   return whenFree;
 }
 
-/** Rename this pane in herdr so the label names picode and the role
- *  (e.g. 📬 picode ⚪ coordinator). The leading badge is what tells a picode
- *  pane apart from a plain pi pane at a glance; the role stays the last word
- *  so pane-role parsing (extractRole) keeps working. Uses $HERDR_PANE_ID —
- *  never rely on focused pane. Startup-only, so execSync is fine. Errors
- *  logged, not fatal. */
-function setHerdrPaneLabel(store: PicodeStore): void {
-  if (process.env.HERDR_ENV !== "1" || !process.env.HERDR_PANE_ID) return;
-  const label = `📬 picode ${roleEmoji(store.role)} ${store.role ?? "worker"}`;
-  try {
-    execSync(`herdr pane rename "${process.env.HERDR_PANE_ID}" "${label}"`, {
-      stdio: "pipe",
-    });
-  } catch (e: unknown) {
-    const msg = e instanceof Error ? e.message : String(e);
-    console.log(`[picode] Failed to set herdr pane label: ${msg}`);
-  }
-}
-
 /** True once this session has stamped its own picode-identity entry — the
  *  signal that lets a later launch of the *same* session stay a picode
  *  without repassing --picode-id. Mirrors the lookup in state.ts's init().
@@ -99,19 +73,22 @@ function setHerdrPaneLabel(store: PicodeStore): void {
  *  and persist state over the real picode (the old journal ghost-chain bug).
  *  A fork is never the same picode, even if it carries
  *  the identity entry. */
-function hasThreadIdentity(ctx: ExtensionContext): boolean {
+function threadIdentity(ctx: ExtensionContext): { found: boolean; id?: string } {
+  let found = false;
+  let id: string | undefined;
   try {
-    // A forked session (header.parentSession set) is never a picode, even if
-    // it inherited a picode-identity entry from the source session.
-    const header = ctx.sessionManager.getHeader();
-    if (header?.parentSession) return false;
+    // A fork must not inherit the source session's identity.
+    if (ctx.sessionManager.getHeader()?.parentSession) return { found };
     for (const e of ctx.sessionManager.getEntries()) {
-      if (e.type === "custom" && e.customType === "picode-identity") return true;
+      if (e.type !== "custom" || e.customType !== "picode-identity") continue;
+      found = true;
+      const entry = e as { data?: { id?: string } };
+      if (entry.data?.id) id = entry.data.id;
     }
   } catch {
     // --no-session or unreadable session — nothing to recover.
   }
-  return false;
+  return { found, id };
 }
 
 /** Strip the rendered-envelope header/hint/barrier wrapper to recover the
@@ -157,11 +134,10 @@ export function registerLifecycle(pi: ExtensionAPI, store: PicodeStore, inbox: I
   // children, which never inherit participation) never gets a .picode/ dir,
   // a random identity, the picode_* tools, or the picode-model system prompt.
   let active = false;
-  let stopHerdrListener: HerdrListenerHandle | null = null;
   let runtimeKind: RuntimeKind = "none";
   let rex: RexRuntime | undefined;
   let stopRexListener: (() => void) | undefined;
-  const trackedPaneCount = () => rex?.trackedPaneCount ?? getTrackedPaneCount();
+  const trackedPaneCount = () => rex?.trackedPaneCount ?? 0;
   let sitRepTimer: NodeJS.Timeout | null = null;
   const cacheDiagnostics = registerCacheDiagnostics(pi, store, () => active);
 
@@ -288,7 +264,8 @@ export function registerLifecycle(pi: ExtensionAPI, store: PicodeStore, inbox: I
         : picodeShorthand === true
           ? "coordinator"
           : undefined;
-    active = typeof resolvedId === "string" || hasThreadIdentity(ctx);
+    const identity = threadIdentity(ctx);
+    active = typeof resolvedId === "string" || identity.found;
     if (!active) {
       // Keep the picode_* tools out of this session's active set entirely —
       // an unrelated session shouldn't see them offered, let alone have the
@@ -317,6 +294,25 @@ export function registerLifecycle(pi: ExtensionAPI, store: PicodeStore, inbox: I
     }
 
     try {
+      runtimeKind = detectRuntime();
+      const role = pi.getFlag("picode-role");
+      if (
+        runtimeKind === "none" &&
+        ((resolvedId ?? identity.id) === "coordinator" || role === "coordinator")
+      ) {
+        throw new Error(
+          "Coordinator must run inside Rex. Launch it in Rex or set PICODE_RUNTIME=rex when REX_BLOCK is available.",
+        );
+      }
+    } catch (error) {
+      // Shutdown may not stop already scheduled Pi hooks (notably print mode).
+      active = false;
+      ctx.ui.notify(`Picode runtime: ${String(error)}`, "error");
+      ctx.shutdown();
+      return;
+    }
+
+    try {
       await store.init(ctx.cwd, ctx);
     } catch (e) {
       if (e instanceof Error) {
@@ -340,12 +336,6 @@ export function registerLifecycle(pi: ExtensionAPI, store: PicodeStore, inbox: I
     cacheDiagnostics.reset();
 
     try {
-      runtimeKind = detectRuntime();
-      if (store.role === "coordinator" && runtimeKind === "none") {
-        throw new Error(
-          "Coordinator must run inside Herdr or Rex. Set PICODE_RUNTIME=herdr or rex to select a runtime explicitly.",
-        );
-      }
       if (runtimeKind === "rex") {
         rex = new RexRuntime(ctx.cwd);
         setRexRuntime(pi, rex);
@@ -356,46 +346,6 @@ export function registerLifecycle(pi: ExtensionAPI, store: PicodeStore, inbox: I
       return;
     }
 
-    // Clean up stale worker panes BEFORE starting the event listener,
-    // so their close events don't flood the coordinator on startup.
-    if (store.role === "coordinator" && runtimeKind === "herdr" && process.env.HERDR_WORKSPACE_ID) {
-      try {
-        // List panes and close stale workers synchronously
-        const listRaw = execSync(`herdr api snapshot`, {
-          encoding: "utf-8",
-          timeout: 10_000,
-          stdio: ["pipe", "pipe", "pipe"],
-        });
-        const snap = JSON.parse(listRaw).result?.snapshot;
-        const panes = snap?.panes || [];
-        const ws = process.env.HERDR_WORKSPACE_ID;
-        const myPane = process.env.HERDR_PANE_ID;
-        // User-owned tabs (e.g. "don't close — frontend") are off-limits:
-        // never close their panes during startup cleanup.
-        const tabLabels = tabLabelMap(snap?.tabs);
-        for (const p of panes) {
-          if (p.workspace_id !== ws) continue;
-          if (p.pane_id === myPane) continue;
-          if (isProtectedTabLabel(tabLabels.get(p.tab_id as string) || "")) continue;
-          const status = p.agent_status;
-          if (status === "working" || status === "idle") continue;
-          try {
-            execSync(`herdr pane close ${p.pane_id}`, { stdio: "pipe", timeout: 5_000 });
-          } catch {
-            // Non-fatal — pane may already be gone
-          }
-        }
-      } catch {
-        // Non-fatal — snapshot or close failed
-      }
-    }
-
-    // Start Herdr real-time event listener AFTER stale cleanup so close
-    // events from dead panes don't flood the coordinator.
-    if (store.role === "coordinator" && runtimeKind === "herdr" && process.env.HERDR_WORKSPACE_ID) {
-      stopHerdrListener = startHerdrListener(inbox, ctx, process.env.HERDR_WORKSPACE_ID);
-      setListenerHandle(stopHerdrListener);
-    }
     if (store.role === "coordinator" && rex) {
       try {
         rex.startupCleanup();
@@ -404,7 +354,7 @@ export function registerLifecycle(pi: ExtensionAPI, store: PicodeStore, inbox: I
       }
       stopRexListener = rex.watch(text => inbox.inject([{ text, urgency: "high" }], ctx));
     }
-    if (stopHerdrListener || stopRexListener) {
+    if (stopRexListener) {
       // Start periodic sit-rep timer — wakes the coordinator to check worker
       // health and stale barriers. Only fires when the coordinator is idle
       // (done/open state), not during active work, compaction, or suspend. A
@@ -482,7 +432,7 @@ export function registerLifecycle(pi: ExtensionAPI, store: PicodeStore, inbox: I
     }
 
     // Set the terminal title so the role is visible in window lists and tmux
-    // status bars, even when the user is not in herdr. The leading "picode"
+    // status bars, even when the user is not in Rex. The leading "picode"
     // is what distinguishes a picode session from a plain pi one at a glance.
     const titleRole = `${roleEmoji(store.role)} ${store.role ?? "worker"}`;
     ctx.ui.setTitle(`picode · ${titleRole} · ${basename(ctx.cwd)}`);
@@ -495,9 +445,7 @@ export function registerLifecycle(pi: ExtensionAPI, store: PicodeStore, inbox: I
         placement: "aboveEditor",
       });
     }
-    if (runtimeKind === "herdr") {
-      setHerdrPaneLabel(store);
-    } else if (rex) {
+    if (rex) {
       try {
         rex.renameSelf(`📬 picode ${roleEmoji(store.role)} ${store.picodeId}`);
       } catch (error) {
@@ -562,11 +510,6 @@ export function registerLifecycle(pi: ExtensionAPI, store: PicodeStore, inbox: I
     sitRepEligible = false;
     sitRepCtx = null;
     process.off("uncaughtException", streamGuard);
-    if (stopHerdrListener) {
-      stopHerdrListener.stop();
-      stopHerdrListener = null;
-      setListenerHandle(null);
-    }
     stopRexListener?.();
     stopRexListener = undefined;
     rex = undefined;

@@ -162,7 +162,7 @@ export class RexRuntime {
   }
 
   /** Rex's layout rectangles are normalized; terminal cells provide the
-   * comparable dimensions used by Herdr's split-direction heuristic. */
+   * comparable dimensions used by the split-direction heuristic. */
   paneSize(id: string): { columns: number; rows: number } | undefined {
     const size = this.blockMethod(id, "size");
     if (

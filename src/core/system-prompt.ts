@@ -45,9 +45,8 @@ function loadPromptFile(filename: string): string {
   return readFileSync(filePath, "utf-8").trim();
 }
 
-/** The coordinator prompt is shared by all runtimes. Its historical path is
- *  retained; prompt builds never depend on the runtime environment. */
-const COORDINATOR_PROMPT_FILE = join("herdr", "coordinator.md");
+/** Prompt builds do not depend on the runtime environment. */
+const COORDINATOR_PROMPT_FILE = "coordinator.md";
 
 function coordinatorRules(): string {
   return loadPromptFile(COORDINATOR_PROMPT_FILE);

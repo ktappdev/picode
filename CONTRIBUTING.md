@@ -4,7 +4,7 @@ Bug fixes, documentation improvements, and reports from real agent sessions are 
 
 ## Report a bug
 
-Include the Picode commit or version, `pi --version`, `node --version`, and your OS. If Herdr is involved, include its version and explain which agent or pane was affected. Share the smallest set of steps that reproduces the problem, what you expected, and what happened instead.
+Include the Picode commit or version, `pi --version`, `node --version`, and your OS. If Rex is involved, include its version and explain which agent or pane was affected. Share the smallest set of steps that reproduces the problem, what you expected, and what happened instead.
 
 If you have a workspace papercut in `.picode/issues.md`, include the relevant excerpt and the workspace context; IDs are only unique within a workspace. Redact credentials, private paths, prompts, and project data before sharing logs or session excerpts.
 
@@ -26,7 +26,7 @@ cd "$(mktemp -d)"
 pi --no-extensions --extension "$extension" --picode-id builder-dev
 ```
 
-A worker can start outside Herdr. To test coordinator or pane behavior, run inside Herdr with its [Pi integration](https://herdr.dev/docs/integrations/) installed. When testing multiple sessions, make sure each loads the checkout you intend to test.
+A worker can start outside Rex. To test coordinator or pane behavior, run inside [Rex](https://www.superlogical.com/rex/docs/installation) with its `rex` CLI on `PATH`. Use Pi 1.7.0 or newer for native worker status. When testing multiple sessions, make sure each loads the checkout you intend to test.
 
 ## Run the checks
 
