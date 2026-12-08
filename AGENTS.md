@@ -13,7 +13,7 @@
 - Pluggable storage backends (local filesystem, Restate)
 - Per-project prompt overrides with global/project worker model configuration
 
-**Version:** 0.10.2 (as of this writing)
+**Version:** 0.10.3 (as of this writing)
 
 ## Papercut Journal — Where Issues Get Reported
 

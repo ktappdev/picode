@@ -2,6 +2,12 @@
 
 All notable changes to picode are documented here. Format follows [Keep a Changelog](https://keepachangelog.com/).
 
+## [0.10.3] — 2026-12-08
+
+### Changed
+
+- **Clean up when the task is settled.** The coordinator closes finished worker panes and empty tabs once the task settles, instead of keeping idle workers for reuse. Cleanup waits while replies are owed, barriers are armed, or workers are working or blocked. Respawning with `spawn_worker` is cheap, so finished panes are not kept open.
+
 ## [0.10.2] — 2026-12-08
 
 ### Changed
