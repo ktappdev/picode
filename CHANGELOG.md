@@ -2,6 +2,16 @@
 
 All notable changes to picode are documented here. Format follows [Keep a Changelog](https://keepachangelog.com/).
 
+## [0.10.2] — 2026-12-08
+
+### Changed
+
+- **Manager-first coordinator.** Delegate work early when it saves time or model cost, including parallel scouting across packages. The coordinator owns decisions and verification and can implement directly when needed.
+
+### Fixed
+
+- Align the investigation, worker selection, and review guidance with the coordinator's role. Allow reviewers to audit coordinator-authored diffs.
+
 ## [0.10.1] — 2026-12-08
 
 ### Fixed
