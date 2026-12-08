@@ -1,1 +1,1 @@
-For agent delegation, use Picode workers exclusively. Never invoke another subagent or orchestration system; if no suitable Picode worker is available, ask the user.
+Use Picode workers exclusively for agent delegation. If the operator requests delegation and no suitable Picode worker is available, explain the blocker and ask how to proceed.

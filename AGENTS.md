@@ -9,7 +9,7 @@
 - Picode-based multi-agent coordination (coordinator + worker roles)
 - Durable per-picode mailboxes with envelope message model
 - Explicit shared Markdown papercut journal with operator resolution
-- Hands-on coordinator mode with auto-spawned workers and operator-directed takeover
+- Manager-first coordinator with early worker delegation and hands-on execution when needed
 - Pluggable storage backends (local filesystem, Restate)
 - Per-project prompt overrides with global/project worker model configuration
 
@@ -174,7 +174,7 @@ The same isolation applies to `spawn_worker`, `cleanup_panes`, `picode_panes`, a
 
 - Prompts live in `src/prompts/*.md` as plain markdown — no escaping needed
 - **Coordinator prompt:** `src/prompts/coordinator.md`, loaded by `system-prompt.ts`. Worker/role prompts stay in `src/prompts/*.md`.
-- Edit markdown files directly; `system-prompt.ts` loads them at module init.
+- Edit Markdown files directly. The coordinator prompt and project overrides are read for each run. Bundled worker prompts are loaded at module initialization.
 - Dynamic context (picodeId, parent, role) is added by the wrapper in `system-prompt.ts`
 - Per-project overrides (`.picode/prompts/<role>.md`) extend the bundled prompt by default (append after bundled rules). Use `mode: replace` in frontmatter to replace entirely.
 
@@ -252,7 +252,7 @@ The same isolation applies to `spawn_worker`, `cleanup_panes`, `picode_panes`, a
 
 - **No secrets in prompts** — system-prompt.ts is user-facing
 - **No shell injection** — sanitize any user input passed to bash commands
-- **Coordinator delegation is policy, not a permission boundary** — the coordinator keeps its configured tools; it delegates code implementation by default and can edit directly on operator takeover. Restricted worker roles still have their existing tool filters.
+- **Coordinator delegation is behavioral guidance.** The coordinator keeps its configured tools, delegates implementation by default, and can edit directly when needed or directed by the operator. Restricted worker roles retain their tool filters.
 - **Picode IDs are user-controlled** — validate format, prevent directory traversal
 
 ## Extension Points

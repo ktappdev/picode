@@ -6,7 +6,7 @@
 
 ## What you get
 
-- **A hands-on coordinator.** It reads, searches, and runs checks directly, delegates coding by default, and can take over when you say “you do this.”
+- **A coordinator that leads the team.** It delegates early, verifies the result, and can step in to investigate, edit, or run checks directly.
 - **Tracked replies.** A worker going idle doesn't mean it answered. Picode tracks which tasks still need a reply, even across restarts.
 - **Visible, resumable workers.** [Rex](https://www.superlogical.com/rex) runs workers in panes you can inspect. Picode can reuse a worker or resume a stopped session with its handoff and context.
 - **Local by default.** Coordination state lives in `.picode/`; no message broker is required. Slash commands and the [CLI](#human-monitoring-and-steering) let you see what's still in flight.
@@ -34,6 +34,7 @@ pi --picode-id coordinator
 Try one of these requests:
 
 - **“Check what changed on this branch.”** The coordinator inspects the repo itself.
+- **“Find where this behavior lives across the packages.”** The coordinator sends scouts to the relevant packages in parallel and synthesizes their findings.
 - **“Fix the invoice rounding bug and verify it.”** The coordinator scopes the change, delegates implementation to a worker, and checks the result.
 - **“You fix the invoice rounding bug yourself.”** The coordinator takes over the implementation and verification.
 
@@ -151,7 +152,7 @@ Each picode has a role that shapes its system prompt. The role is auto-detected 
 
 | Role                 | Subtype | Description                                                                                                                                                                           |
 | -------------------- | ------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `coordinator`        | -       | Handles routine work directly, delegates code implementation by default, and implements personally when asked.                                                                        |
+| `coordinator`        | -       | Leads the team, delegates early, verifies results, and can implement changes directly when needed.                                                                                    |
 | `builder`            | Worker  | Implements code changes, edits files, runs type checks.                                                                                                                               |
 | `reviewer`           | Worker  | Reviews diffs, audits for bugs, security, and quality. Read-only.                                                                                                                     |
 | `scout` / `explorer` | Worker  | Explores the codebase, finds files, answers architecture questions. Read-only. Summarizes findings instead of dumping raw output.                                                     |
@@ -175,10 +176,9 @@ If a worker goes silent (no `picode_send` reply within about 10 minutes), the co
 
 When a picode has the `coordinator` role (auto-detected from the name `coordinator`):
 
-- **Routine work stays with the coordinator.** File reads, repository searches, diff inspection, focused checks, and straightforward authorized pushes or PRs do not need a worker.
-- **Code implementation is delegated by default.** The coordinator scopes the work and verifies the result. Larger tasks can be split among workers when that helps.
+- **The coordinator leads the team.** It delegates early when a worker can save time or model cost, or gather better evidence. It assigns independent work in parallel and stays accountable for the result.
+- **The coordinator can work directly.** It keeps the session's configured tools, including editing and shell tools when available. It handles quick checks and routine authorized operations directly when that makes sense. It usually delegates implementation and can step in when that's the practical way to finish.
 - **Say “you do this” to take over a task.** The coordinator handles the core work itself, including edits and verification, and may enlist workers for narrow support unless you say otherwise. This applies only to the task at hand.
-- **The coordinator is not read-only.** It keeps the session's configured tools, including editing and shell tools when available. Delegation is a behavior rule, not a permission boundary.
 - **Terminal-native orchestration.** The coordinator uses Rex to create and reuse worker panes, open tabs when needed, inspect output and lifecycle, and clean up stale workers. See [How Picode and the terminal runtime work together](#how-picode-and-the-terminal-runtime-work-together).
 - **Reuses panes.** It checks existing panes first and reuses idle or done workers instead of spawning duplicates.
 - **Adaptive layout.** Workers prefer splitting existing worker panes rather than shrinking the coordinator. It chooses a split direction using pane size and layout; callers can override the direction. When the tab has no suitable split target, the coordinator opens a new worker tab.
@@ -272,8 +272,8 @@ Your custom prompt content here...
 
 - Empty files are ignored, so you get the bundled default.
 - Unknown roles fall back to `worker.md`.
-- Prompts are loaded once at startup. Restart the picode after editing.
-- Save durable project-specific role preferences in these override files rather than changing the extension source. Review existing coordinator overrides if they still enforce the old read-only or delegation-first behavior.
+- Picode reads the bundled coordinator prompt and project overrides at the start of each run. Bundled worker prompt edits take effect when the worker restarts.
+- Save durable project-specific role preferences in these override files rather than changing the extension source. Check existing coordinator overrides for rules that conflict with how you want work assigned or handled directly.
 
 Sample overrides to copy live in [`examples/prompts/`](examples/prompts/).
 
