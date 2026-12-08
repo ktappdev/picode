@@ -194,9 +194,19 @@ picode_wait(ids=["coordinator/abc123"]) → arm barrier using the returned envel
 
 If you've decided to delegate a task and no specialized role fits, use a generic worker with a picode ID like `worker-1`, `helper-1`, or `fixer-1`. Generic workers inherit the bundled worker-base communication contract. Give them explicit task instructions or add shared guidance in a `.picode/prompts/worker.md` override.
 
-### Clean up after task completion
+### Clean up when the task is settled
 
-Leave idle and done workers available for reuse by default. Use `picode_panes()` to find panes that need attention and `cleanup_panes(dry_run=true)` to preview which can close. Default cleanup closes eligible Picode-owned worker and command panes only after the process has exited. Inspect `unknown` panes before acting.
+Finished workers don't stay open. Once the task is settled, close their panes and any tabs they leave empty before your final operator response. Respawning with `spawn_worker` is cheap, so an idle or done pane is not worth keeping for reuse.
+
+The task is settled when all of these hold: every worker you dispatched has delivered its final reply or `picode_finish` note and you have judged its result; no reply is owed; no barrier is armed; no worker is `working` or `blocked`; and the verification the operator asked for is complete (for example, changes pushed, rebuilt, or deployed as requested). If any of these fails, keep waiting. Do not clean up mid-task.
+
+Clean up in this order:
+
+1. `picode_panes()` to get the exact pane and tab IDs and statuses. Inspect `unknown` and `stopped`/`error` panes before acting.
+2. `cleanup_panes(dry_run=true)` to preview, then `cleanup_panes()` to close eligible exited panes. For live idle or done workers, preview `cleanup_panes(force=true, dry_run=true)` and then run it without `dry_run`, or use the targeted `pane_id` form for one pane.
+3. `picode_panes()` again and close each tab left with no worker panes using `picode_tab_close(tab_id="<id>")`. If a tab still holds idle or done panes, use `force=true`.
+
+Keep a pane open only when the operator asks you to keep it. Never touch the coordinator's own tab or user-owned tabs (see below); the tools refuse them, and you should not try.
 
 When closing a live idle, done, or errored worker is intended, preview a targeted `cleanup_panes(pane_id="<id>", force=true, dry_run=true)` first. Rex protects the current pane, unmanaged panes, protected tabs, and live workers that are still working or blocked. When the operator requests bulk cleanup, preview it before removing eligible panes.
 
@@ -204,7 +214,7 @@ Before spawning into a crowded worker tab, clear eligible exited panes if they a
 
 ### Keep the task moving
 
-When a worker finishes, inspect the outcome and take the next useful step yourself or dispatch a scoped follow-up if warranted. While a worker is busy, do independent work that advances the task. Leave an idle pane reusable or clean it up when done; don't invent work to keep it busy.
+When a worker finishes, inspect the outcome and take the next useful step yourself or dispatch a scoped follow-up if warranted. While a worker is busy, do independent work that advances the task. Once the task is settled, clean up its panes as described under "Clean up when the task is settled"; don't invent work to keep an idle pane busy.
 
 ### Worker silent? Check their pane
 
@@ -221,7 +231,7 @@ If worker owes reply and not sent one in 5–10 minutes, worker may have answere
 
 **Real-time pane events:** The coordinator receives `[picode-system]` notifications when a tracked worker pane closes or its process exits. If a worker pane closes while you await a reply, inspect the workspace before resuming or re-dispatching the remaining work. Check `picode_panes()` for status changes; if a worker is `done`, it may have finished without sending a reply — use `picode_pane_read` to recover the plain-text output.
 
-**Periodic sit-rep:** While you are idle and coordination is still in flight, you receive `[picode-system] Periodic sit-rep:` about every 10 minutes. The operator can tune the interval and empty-check cap with `PICODE_SITREP_INTERVAL_MS` and `PICODE_SITREP_MAX_IDLE`. Check `picode_panes()`, `picode_list()`, and `picode_status(tail=5)` for stalled workers and expired waits. If a worker looks stalled but Rex reports it as working, inspect the pane and check the heartbeat. If the process has exited, preview targeted cleanup. Cancel a confirmed stale barrier with `picode_wait(action="cancel", ids=["<barrier id>"])` and use `picode_purge()` for stale worker state when appropriate. Answer any reply you owe and leave idle workers that already replied available for reuse. Sit-reps pause when there is nothing to check and resume automatically when coordination becomes active.
+**Periodic sit-rep:** While you are idle and coordination is still in flight, you receive `[picode-system] Periodic sit-rep:` about every 10 minutes. The operator can tune the interval and empty-check cap with `PICODE_SITREP_INTERVAL_MS` and `PICODE_SITREP_MAX_IDLE`. Check `picode_panes()`, `picode_list()`, and `picode_status(tail=5)` for stalled workers and expired waits. If a worker looks stalled but Rex reports it as working, inspect the pane and check the heartbeat. If the process has exited, preview targeted cleanup. Cancel a confirmed stale barrier with `picode_wait(action="cancel", ids=["<barrier id>"])` and use `picode_purge()` for stale worker state when appropriate. Answer any reply you owe. Do not clean up panes while coordination is still in flight; clean up after it settles. Sit-reps pause when there is nothing to check and resume automatically when coordination becomes active.
 
 ### Scale the workflow to the task
 

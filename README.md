@@ -64,7 +64,7 @@ Open a new shell to use the shortcut.
 
 1. The coordinator finds an available worker or uses `spawn_worker` to start one in the same runtime.
 2. It dispatches work with `picode_send` and requests a reply. The worker sees the task in its own Pi session.
-3. The worker reports back with `picode_finish`, which saves a handoff and sends the final reply. The coordinator checks the result and can reuse, revive, or clean up the worker.
+3. The worker reports back with `picode_finish`, which saves a handoff and sends the final reply. The coordinator checks the result and can reuse, revive, or clean up the worker. Once the task is settled (no replies owed, no barriers armed, no worker still running), it closes finished panes and empty tabs before reporting back.
 
 Pane status and reply status are separate: an idle worker may still owe a reply. See [the message model](#the-message-model) and [storage backends](#storage-backends) for how Picode keeps track.
 
