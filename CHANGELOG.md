@@ -2,6 +2,16 @@
 
 All notable changes to picode are documented here. Format follows [Keep a Changelog](https://keepachangelog.com/).
 
+## [0.10.4] — 2026-12-09
+
+### Changed
+
+- **Rex scrollback reads** fetch the requested tail when possible and fall back to a full capture when needed.
+
+### Fixed
+
+- **Rex worker placement** checks live worker statuses when choosing among eligible split targets, so idle panes receive the intended preference.
+
 ## [0.10.3] — 2026-12-08
 
 ### Changed
