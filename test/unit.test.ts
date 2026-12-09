@@ -64,7 +64,7 @@ import {
 import { validateLabel } from "../src/tools/tab-create";
 import { purgeStalePcodes } from "../src/tools/purge";
 import { registerLifecycle, extractFirstLine } from "../src/lifecycle";
-import { getRexRuntime, setRexRuntime, waitForRexWorker } from "../src/runtime/rex";
+import { getRexRuntime, RexRuntime, setRexRuntime, waitForRexWorker } from "../src/runtime/rex";
 import { deadlineFromSeconds } from "../src/core/time";
 import { checkBodySize, MAX_BODY_BYTES } from "../src/tools/messaging";
 import { registerTools } from "../src/tools/index";
@@ -459,7 +459,7 @@ function makeLifecycleHarness(dir: string) {
  *  Rex session is a fake binary. It answers those two calls with one tiled
  *  tab holding the coordinator's own block, and exits `events` immediately so
  *  no long-lived child process is left behind. */
-function installFakeRexCli(binDir: string) {
+function installFakeRexCli(binDir: string, otherBlocks: string[] = [], cases = "") {
   mkdirSync(binDir, { recursive: true });
   const layout = JSON.stringify({
     session_id: REX_SESSION_ID,
@@ -471,7 +471,10 @@ function installFakeRexCli(binDir: string) {
           {
             kind: "tiled",
             layout: { block_id: REX_BLOCK_ID, rect: [0, 0, 1, 1] },
-            blocks: [{ block_id: REX_BLOCK_ID, creator_name: "com.superlogical.terminal" }],
+            blocks: [REX_BLOCK_ID, ...otherBlocks].map(block_id => ({
+              block_id,
+              creator_name: "com.superlogical.terminal",
+            })),
           },
         ],
       },
@@ -482,6 +485,7 @@ case "$*" in
   *whoami*) echo '${JSON.stringify({ block_id: REX_BLOCK_ID, session_id: REX_SESSION_ID })}' ;;
   *"session inspect"*) echo '${layout}' ;;
   *events*) exit 0 ;;
+  ${cases}
   *) echo '{}' ;;
 esac
 `;
@@ -4667,6 +4671,41 @@ describe("tools/messaging: checkBodySize (picode_send body-size guard)", () => {
 
   it("empty body is trivially accepted", () => {
     assert.equal(checkBodySize(""), null);
+  });
+});
+
+describe("Rex runtime: scrollback tails", () => {
+  const pane = "block:44444444-4444-4444-4444-444444444444";
+
+  function readFromFakeRex(cases: string, source = "recent-unwrapped", format = "text") {
+    const owners = join(tmpDir, ".picode", "rex", REX_SESSION_ID.slice("session:".length));
+    mkdirSync(owners, { recursive: true });
+    writeFileSync(join(owners, `${pane.replace(":", "-")}.json`), '{"kind":"command"}');
+    const restorePath = installFakeRexCli(join(tmpDir, "bin"), [pane], cases);
+    try {
+      return new RexRuntime(tmpDir, REX_BLOCK_ID).read(pane, 2, source, format);
+    } finally {
+      restorePath();
+    }
+  }
+
+  it("reads only the Rex blob suffix when it contains the requested complete ANSI lines", () => {
+    const tail = { data: "partial\r\n\u001b[31mlast\u001b[0m\r\nfin 🦖", eof: true };
+    const result = readFromFakeRex(
+      `*' format '*'"format":"vt"'*'"unwrap":true'*) echo '{"id":7,"total":8192,"content":"start"}' ;;
+  *' blob_read '*'"offset":4096'*) printf '%s\\n' '${JSON.stringify(tail)}' ;;
+  *' capture '*) exit 1 ;;`,
+      "recent-unwrapped",
+      "ansi",
+    );
+    assert.equal(result, "\u001b[31mlast\u001b[0m\nfin 🦖");
+  });
+
+  it("falls back to a full capture when the suffix may omit part of a requested line", () => {
+    const result = readFromFakeRex(`*' format '*) echo '{"id":7,"total":8192,"content":"start"}' ;;
+  *' blob_read '*) printf '%s\\n' '{"data":"partial line\\nlast line","eof":true}' ;;
+  *' capture '*) printf '%s\\n' 'earlier' 'complete line' 'last line' ;;`);
+    assert.equal(result, "complete line\nlast line");
   });
 });
 

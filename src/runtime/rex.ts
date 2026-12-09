@@ -30,6 +30,10 @@ function str(value: unknown): string {
   return typeof value === "string" ? value : "";
 }
 
+function terminalLines(output: string) {
+  return output.replace(/\r?\n$/, "").split(/\r?\n/);
+}
+
 function rexJson(args: string[]) {
   const stdout = execFileSync("rex", [...CLI_ARGS, ...args], {
     encoding: "utf8",
@@ -431,41 +435,74 @@ export class RexRuntime {
         "Rex pane is not a Picode-owned terminal in an accessible tab of the current session.",
       );
     }
+    const rexFormat = format === "ansi" ? "vt" : "text";
     const output =
       source === "visible" || source === "detection"
-        ? str(
-            this.blockMethod(id, "format", {
-              area: { from: { tag: "active", x: 0, y: 0 } },
-              trim: true,
-              max_bytes: 512 * 1024,
-              format: format === "ansi" ? "vt" : "text",
-            }).content,
+        ? terminalLines(
+            str(
+              this.blockMethod(id, "format", {
+                area: { from: { tag: "active", x: 0, y: 0 } },
+                trim: true,
+                max_bytes: 512 * 1024,
+                format: rexFormat,
+              }).content,
+            ),
           )
-        : execFileSync(
-            "rex",
-            [
-              ...CLI_ARGS,
-              ...this.args([
-                "capture",
-                "-b",
-                id,
-                "--trim",
-                `--format=${format === "ansi" ? "vt" : "text"}`,
-                ...(source === "recent-unwrapped" ? ["--unwrap"] : []),
-              ]),
-            ],
-            {
-              encoding: "utf8",
-              timeout: 8_000,
-              maxBuffer: 80 * 1024 * 1024,
-              stdio: ["ignore", "pipe", "pipe"],
-            },
-          );
-    return output
-      .replace(/\r?\n$/, "")
-      .split(/\r?\n/)
-      .slice(-lines)
-      .join("\n");
+        : this.recentLines(id, lines, source === "recent-unwrapped", rexFormat);
+    return output.slice(-lines).join("\n");
+  }
+
+  private recentLines(id: string, lines: number, unwrap: boolean, format: "text" | "vt") {
+    const prefixBytes = 4 * 1024;
+    try {
+      const formatted = this.blockMethod(id, "format", {
+        format,
+        trim: true,
+        unwrap,
+        max_bytes: prefixBytes,
+      });
+      if (formatted.id === undefined && typeof formatted.content === "string") {
+        return terminalLines(formatted.content);
+      }
+      if (typeof formatted.id === "number" && typeof formatted.total === "number") {
+        const offset = Math.max(0, formatted.total - Math.max(prefixBytes, lines * 128));
+        const tail = this.blockMethod(id, "blob_read", {
+          id: formatted.id,
+          offset,
+          max_bytes: 512 * 1024,
+        });
+        if (tail.eof === true && typeof tail.data === "string") {
+          const rows = terminalLines(tail.data);
+          // An arbitrary byte offset can land mid-line or mid-character.
+          if (offset === 0 || rows.length > lines) return rows;
+        }
+      }
+    } catch {
+      // Older Rex versions or an expired blob can still serve a full capture.
+    }
+    // Very long lines can leave too few complete rows in the byte window.
+    return terminalLines(
+      execFileSync(
+        "rex",
+        [
+          ...CLI_ARGS,
+          ...this.args([
+            "capture",
+            "-b",
+            id,
+            "--trim",
+            `--format=${format}`,
+            ...(unwrap ? ["--unwrap"] : []),
+          ]),
+        ],
+        {
+          encoding: "utf8",
+          timeout: 8_000,
+          maxBuffer: 80 * 1024 * 1024,
+          stdio: ["ignore", "pipe", "pipe"],
+        },
+      ),
+    );
   }
 
   waitForExit(id: string, timeoutMs: number, signal?: AbortSignal) {

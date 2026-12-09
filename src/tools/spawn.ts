@@ -346,7 +346,7 @@ export function rexWorkerTab(snapshot: ReturnType<RexRuntime["snapshot"]>, reque
 }
 
 export function rexWorkerTarget(
-  rex: Pick<RexRuntime, "paneId" | "workspaceId" | "paneSize">,
+  rex: Pick<RexRuntime, "paneId" | "workspaceId" | "paneSize" | "process" | "status">,
   snapshot: ReturnType<RexRuntime["snapshot"]>,
   role: string,
   tabId: string,
@@ -355,9 +355,34 @@ export function rexWorkerTarget(
     const rect = snapshot.rectMap.get(id);
     return !!rect && rect.width >= MIN_PANE_RATIO && rect.height >= MIN_PANE_RATIO;
   };
-  const panes = snapshot.panes.map(pane =>
-    hasRoom(pane.pane_id) ? pane : { ...pane, agent_status: undefined },
+  const candidates = snapshot.panes.filter(
+    pane =>
+      pane.tab_id === tabId &&
+      pane.pane_id !== rex.paneId &&
+      pane.terminal_id &&
+      pane.owner?.kind === "worker" &&
+      !isCoordinatorLabel(pane.label) &&
+      hasRoom(pane.pane_id),
   );
+  const statuses = new Map<string, string>();
+  // Status only affects scoring when there are multiple eligible workers.
+  if (candidates.length > 1) {
+    for (const { pane_id: id } of candidates) {
+      try {
+        const program = rex.process(id);
+        if (program.exited) statuses.set(id, "stopped");
+        else if (program.pid) statuses.set(id, rex.status(id, program.pid));
+      } catch {
+        // Keep the layout snapshot's status if the terminal is unavailable.
+      }
+    }
+  }
+  const panes = snapshot.panes.map(pane => ({
+    ...pane,
+    agent_status: hasRoom(pane.pane_id)
+      ? (statuses.get(pane.pane_id) ?? pane.agent_status)
+      : undefined,
+  }));
   const target = getSplitTarget(
     rex.paneId,
     rex.workspaceId,
