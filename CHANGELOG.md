@@ -2,6 +2,17 @@
 
 All notable changes to picode are documented here. Format follows [Keep a Changelog](https://keepachangelog.com/).
 
+## [0.10.5] — 2026-12-10
+
+### Changed
+
+- The coordinator delegates project edits to a builder and stays hands-on with diagnosis, decisions, and verification. It dispatches broad discovery to a scout, starts independent work in parallel, and runs routine checks as commands.
+- Scouts use progress notes that keep requests open and attach their findings to the final handoff.
+
+### Fixed
+
+- Rex pane cleanup explains why each pane was refused or skipped. The pane survey clarifies that idle and done workers still have a running Pi process.
+
 ## [0.10.4] — 2026-12-09
 
 ### Changed
