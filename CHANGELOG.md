@@ -2,6 +2,12 @@
 
 All notable changes to picode are documented here. Format follows [Keep a Changelog](https://keepachangelog.com/).
 
+## [0.10.6] — 2026-12-10
+
+### Changed
+
+- Scout prompts name the `agent_browser` tool and its console, error, and network checks, and say to stop at sign-in walls. The coordinator prompt points to the same tool and to the `agent-browser` binary it needs.
+
 ## [0.10.5] — 2026-12-10
 
 ### Changed

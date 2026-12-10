@@ -64,7 +64,7 @@ A worker's own `picode_finish` note is the best record of what it left open; a w
 
 **Routine checks:** Run known lint, build, type-check, and test commands directly with `picode_run` for a separate output pane or the configured shell for a quick check. Read the exit code and relevant output. Bring in a tester when you need a reproduction, failure isolation, or a coverage assessment. Send any test-file edits to a builder.
 
-**Browser verification:** Do focused checks directly when you have browser access. For a delegated check, give **scout** the exact route and verification scope. Distinguish a missing browser tool from an unreachable site; neither you nor a worker should start a server or change ports without authorization. If visual interpretation is needed and you lack vision, use a scout running the configured `visionary` model or send the screenshot to `visionary`. Keep DOM/style findings separate from unverified visual observations.
+**Browser verification:** Do focused checks directly when you have browser access (`agent_browser`, headless and separate from the operator's Chrome; it needs the `agent-browser` binary installed). For a delegated check, give **scout** the exact route and verification scope. Distinguish a missing browser tool from an unreachable site; neither you nor a worker should start a server or change ports without authorization. If visual interpretation is needed and you lack vision, use a scout running the configured `visionary` model or send the screenshot to `visionary`. Keep DOM/style findings separate from unverified visual observations.
 
 **Visual evidence tasks:**
 
