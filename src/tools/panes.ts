@@ -9,9 +9,6 @@ import {
 } from "./shared";
 import { getRexRuntime } from "../runtime/rex";
 
-/** Statuses that mean the pane is still useful — don't close these. */
-const ACTIVE_STATUSES = new Set(["working", "idle", "done"]);
-
 interface PaneSummary {
   pane_id: string;
   label: string;
@@ -95,12 +92,10 @@ export function registerPanesTool(pi: ExtensionAPI) {
             suggestion = "Unmanaged by Picode — leave alone";
           } else if (status === "unknown") {
             suggestion = "Inspect before acting — activity has not been verified";
-          } else if (ACTIVE_STATUSES.has(status)) {
-            if (status === "idle" || status === "done") {
-              suggestion = "REUSE: idle and available for new work";
-            } else {
-              suggestion = "LEAVE: currently working";
-            }
+          } else if (status === "idle" || status === "done") {
+            suggestion = "REUSE: Pi is still running and available for new work";
+          } else if (status === "working") {
+            suggestion = "LEAVE: currently working";
           } else if (status === "blocked") {
             suggestion = "CHECK: blocked — may need input";
           } else if (status === "error") {
@@ -139,7 +134,7 @@ export function registerPanesTool(pi: ExtensionAPI) {
         const unknownCount = summaries.filter(s => s.agent_status === "unknown").length;
 
         lines.push(
-          `Panes: ${summaries.length} total (${workingCount} working, ${idleCount} idle, ${blockedCount} blocked, ${unknownCount} unknown)`,
+          `Panes: ${summaries.length} total (${workingCount} working, ${idleCount} idle or done, ${blockedCount} blocked, ${unknownCount} unknown)`,
         );
         lines.push("");
 

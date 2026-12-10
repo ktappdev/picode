@@ -1,6 +1,6 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
-import { err, isProtectedTabLabel, quietCallRenderer, quietToolResult, toolJson } from "./shared";
+import { err, quietCallRenderer, quietToolResult, toolJson } from "./shared";
 import { getRexRuntime, isRexId, type RexRuntime } from "../runtime/rex";
 import type { PicodeStore } from "../core/types";
 
@@ -21,18 +21,22 @@ function cleanupRexPanes(
     if (target && !candidates.length) return err("Pane is not in the current Rex session.");
     const closed: string[] = [];
     const skipped: string[] = [];
+    const skipReasons: Record<string, string> = {};
     const force = params.force === true;
     for (const pane of candidates) {
-      const label = snap.tabs.find(tab => tab.tab_id === pane.tab_id)?.label;
       try {
-        if (isProtectedTabLabel(label) || !rex.canClose(pane, force)) {
-          throw new Error("Pane is live, protected, or not owned by Picode.");
+        if (params.dry_run) {
+          const tab = snap.tabs.find(tab => tab.tab_id === pane.tab_id);
+          rex.assertPaneClosable(pane, tab, force);
+        } else {
+          rex.closeOwnedPane(pane.pane_id, force);
         }
-        if (!params.dry_run) rex.closeOwnedPane(pane.pane_id, force);
         closed.push(pane.pane_id);
       } catch (error) {
-        if (target) return err(`Rex cleanup refused: ${String(error)}`);
+        const reason = error instanceof Error ? error.message : String(error);
+        if (target) return err(`Rex cleanup refused: ${reason}`);
         skipped.push(pane.pane_id);
+        skipReasons[pane.pane_id] = reason;
       }
     }
     return toolJson({
@@ -40,6 +44,7 @@ function cleanupRexPanes(
       action: params.dry_run ? "would close" : "closed",
       closed,
       skipped,
+      ...(skipped.length > 0 && { skip_reasons: skipReasons }),
       count: closed.length,
     });
   } catch (error) {
@@ -52,7 +57,7 @@ export function registerCleanupPanesTool(pi: ExtensionAPI, store: PicodeStore) {
     name: "cleanup_panes",
     label: "Cleanup Panes",
     description:
-      "Close stale worker panes spawned by the coordinator. Use when the picode list is cluttered with dead workers. Pass pane_id to close a specific pane. Pass force=true to close idle/done workers too (e.g. when user says 'close all').",
+      "Close exited worker panes spawned by the coordinator. Survey with picode_panes before cleanup. Pass pane_id to target one pane. Closing a running Pi process requires force=true even when the worker reports idle or done.",
     promptSnippet: "Close stale worker panes (use when workspace is cluttered with dead workers).",
     parameters: Type.Object({
       dry_run: Type.Optional(
@@ -69,7 +74,7 @@ export function registerCleanupPanesTool(pi: ExtensionAPI, store: PicodeStore) {
       force: Type.Optional(
         Type.Boolean({
           description:
-            "If true, close idle/done workers too — not just stale ones. Use when user says 'close all' or 'close everything'. Default: false (only close stale/non-active panes).",
+            "Allow closing idle, done, or errored workers whose Pi process is still running. Applies to targeted and bulk cleanup. Default: false (only close panes with a confirmed process exit).",
         }),
       ),
     }),

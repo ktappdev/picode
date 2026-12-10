@@ -6,7 +6,7 @@
 
 ## What you get
 
-- **A coordinator that leads the team.** It delegates early, verifies the result, and can step in to investigate, edit, or run checks directly.
+- **A coordinator that leads the team.** It investigates, runs checks, and verifies results directly. A builder makes project edits.
 - **Tracked replies.** A worker going idle doesn't mean it answered. Picode tracks which tasks still need a reply, even across restarts.
 - **Visible, resumable workers.** [Rex](https://www.superlogical.com/rex) runs workers in panes you can inspect. Picode can reuse a worker or resume a stopped session with its handoff and context.
 - **Local by default.** Coordination state lives in `.picode/`; no message broker is required. Slash commands and the [CLI](#human-monitoring-and-steering) let you see what's still in flight.
@@ -152,7 +152,7 @@ Each picode has a role that shapes its system prompt. The role is auto-detected 
 
 | Role                 | Subtype | Description                                                                                                                                                                           |
 | -------------------- | ------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `coordinator`        | -       | Leads the team, delegates early, verifies results, and can implement changes directly when needed.                                                                                    |
+| `coordinator`        | -       | Leads the team, assigns project edits to builders, and verifies results.                                                                                                              |
 | `builder`            | Worker  | Implements code changes, edits files, runs type checks.                                                                                                                               |
 | `reviewer`           | Worker  | Reviews diffs, audits for bugs, security, and quality. Read-only.                                                                                                                     |
 | `scout` / `explorer` | Worker  | Explores the codebase, finds files, answers architecture questions. Read-only. Summarizes findings instead of dumping raw output.                                                     |
@@ -162,7 +162,7 @@ Each picode has a role that shapes its system prompt. The role is auto-detected 
 | `visionary`          | Worker  | Reads attached or local images and reports grounded observations. Read-only; requires a multimodal model.                                                                             |
 | `gauntlet`           | Worker  | Adversarial production hardener with split personalities (review → fix → test). Finds realistic production failures, fixes them, leaves regression tests. Full tools except dispatch. |
 
-UI work can route directly to `designer`: it reads the existing frontend, designs and implements its own UI plan. Use `reviewer` only when risk or diff size warrants a narrow functional-preservation audit; reviewer checks that existing behavior still works, not visual direction. Use `planner` or `builder` when the change is complex, cross-cutting, or explicitly split into design and implementation.
+For UI work, the coordinator can ask a designer for a spec based on the existing frontend and assign implementation to a builder. When the coordinator brings in a reviewer, the reviewer checks functional behavior and accessibility.
 
 Prefix matching means `builder-1`, `builder-a`, `builder_foo`, and `builder.task` all resolve to the `builder` role. Any name that does not match a known role (or prefix) becomes a generic `worker` with base worker rules only.
 
@@ -176,9 +176,10 @@ If a worker goes silent (no `picode_send` reply within about 10 minutes), the co
 
 When a picode has the `coordinator` role (auto-detected from the name `coordinator`):
 
-- **The coordinator leads the team.** It delegates early when a worker can save time or model cost, or gather better evidence. It assigns independent work in parallel and stays accountable for the result.
-- **The coordinator can work directly.** It keeps the session's configured tools, including editing and shell tools when available. It handles quick checks and routine authorized operations directly when that makes sense. It usually delegates implementation and can step in when that's the practical way to finish.
-- **Say “you do this” to take over a task.** The coordinator handles the core work itself, including edits and verification, and may enlist workers for narrow support unless you say otherwise. This applies only to the task at hand.
+- **The coordinator starts independent work in parallel.** It dispatches ready assignments before waiting, gives concurrent builders distinct write scopes, and runs its own checks while workers proceed. It sequences work that depends on earlier results or shared files.
+- **A scout handles broad discovery.** The coordinator assigns unfamiliar workflows, substantial logs, or multi-source research to a scout and uses concise, cited findings to make decisions. It handles quick lookups directly and runs routine builds, lint, and tests as commands.
+- **The coordinator stays hands-on.** It uses the session's shell and verification tools to investigate, run checks, and handle authorized operations. Direct editing tools are disabled for the coordinator. A builder owns project edits, including small changes and follow-up fixes. The coordinator decides when to involve specialists and uses independent review for changes to auth, security, the data layer, or public APIs.
+- **Say “you do this” to give the coordinator ownership.** It leads diagnosis and verification and stays accountable for the result while a builder makes the edits.
 - **Terminal-native orchestration.** The coordinator uses Rex to create and reuse worker panes, open tabs when needed, inspect output and lifecycle, and clean up stale workers. See [How Picode and the terminal runtime work together](#how-picode-and-the-terminal-runtime-work-together).
 - **Reuses panes.** It checks existing panes first and reuses idle or done workers instead of spawning duplicates.
 - **Adaptive layout.** Workers prefer splitting existing worker panes rather than shrinking the coordinator. It chooses a split direction using pane size and layout; callers can override the direction. When the tab has no suitable split target, the coordinator opens a new worker tab.

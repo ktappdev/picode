@@ -10,7 +10,7 @@
  * Run: npm run test:unit (milliseconds, no API cost)
  */
 
-import { describe, it, beforeEach, afterEach, mock } from "node:test";
+import { describe, it, beforeEach, afterEach, mock, type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import {
   mkdtempSync,
@@ -2270,6 +2270,17 @@ describe("lifecycle: opt-in gate (§2.3)", () => {
     assert.ok(h.activeTools.includes("picode_journal"));
     h.store.stopHeartbeat();
     h.store.stopWatcher();
+  });
+
+  it("coordinator has delegation and verification tools with project editing routed to workers", async t => {
+    const h = makeLifecycleHarness(tmpDir);
+    t.after(setupCoordinator(h));
+    await h.fire("session_start", h.makeCtx());
+    assert.ok(h.activeTools.includes("picode_send"));
+    assert.ok(h.activeTools.includes("bash"));
+    assert.ok(h.activeTools.includes("picode_run"));
+    assert.ok(!h.activeTools.includes("write"));
+    assert.ok(!h.activeTools.includes("edit"));
   });
 
   it("designer retains implementation tools and papercut reporting", async () => {
@@ -4802,7 +4813,7 @@ describe("tools/cleanup-panes: targeted pane_id validation", () => {
   it("rejects ids that are not Rex block ids", async () => {
     const h = makeHarness(tmpDir);
     h.store.role = "coordinator";
-    useFakeRex(h.pi, fakeCoordinatorRex({ canClose: () => false, closeOwnedPane: () => {} }));
+    useFakeRex(h.pi, fakeCoordinatorRex());
     const r = await callTool(h, "cleanup_panes", { pane_id: "w1:p2" });
     assert.strictEqual(r.details.ok, false);
     assert.match(r.content[0].text, /Use the exact Rex pane ID/);
@@ -4818,40 +4829,69 @@ describe("tools/cleanup-panes: targeted pane_id validation", () => {
     assert.strictEqual(r.details.ok, false);
     assert.match(r.content[0].text, /not in the current Rex session/);
   });
+});
 
-  it("never closes a pane the Rex runtime refuses as live or unowned", async () => {
+describe("tools/cleanup-panes: Rex close eligibility", () => {
+  const pane = "block:44444444-4444-4444-4444-444444444444";
+
+  function cleanupHarness(t: TestContext) {
     const h = makeHarness(tmpDir);
     h.store.role = "coordinator";
-    let closed = 0;
-    useFakeRex(
-      h.pi,
-      fakeCoordinatorRex({
-        canClose: () => false,
-        closeOwnedPane: () => {
-          closed++;
-        },
-        snapshot: () => ({
-          ...baseSnapshot(),
-          panes: [
-            {
-              pane_id: "block:44444444-4444-4444-4444-444444444444",
-              tab_id: "window:33333333-3333-3333-3333-333333333333",
-              workspace_id: "session:22222222-2222-2222-2222-222222222222",
-              label: "builder",
-              terminal_id: "block:44444444-4444-4444-4444-444444444444",
-              owner: { kind: "worker", picodeId: "builder" },
-              cwd: "/tmp",
-            },
-          ],
-        }),
-      }),
+    const owners = join(tmpDir, ".picode", "rex", REX_SESSION_ID.slice("session:".length));
+    mkdirSync(owners, { recursive: true });
+    writeFileSync(
+      join(owners, `${pane.replace(":", "-")}.json`),
+      '{"kind":"worker","picodeId":"scout"}',
     );
-    const r = await callTool(h, "cleanup_panes", {
-      pane_id: "block:44444444-4444-4444-4444-444444444444",
-    });
+    const statePath = join(tmpDir, "worker-status");
+    const closedPath = join(tmpDir, "closed-pane");
+    writeFileSync(statePath, "done");
+    t.after(
+      installFakeRexCli(
+        join(tmpDir, "bin"),
+        [pane],
+        `*' process '*) echo '{"child":{"pid":42},"foreground":{"pid":42}}' ;;
+  *' program_status '*) printf '{"records":[{"app":"pi","owner":{"pid":42},"state":"%s"}]}\\n' "$(cat '${statePath}')" ;;
+  *'block close ${pane} '*) touch '${closedPath}' ;;`,
+      ),
+    );
+    setRexRuntime(h.pi, new RexRuntime(tmpDir, REX_BLOCK_ID));
+    t.after(() => setRexRuntime(h.pi));
+    return { h, statePath, closedPath };
+  }
+
+  it("tells the coordinator to use force for a finished worker with a running Pi process", async t => {
+    const { h } = cleanupHarness(t);
+    const r = await callTool(h, "cleanup_panes", { pane_id: pane });
     assert.strictEqual(r.details.ok, false);
-    assert.match(r.content[0].text, /Rex cleanup refused/);
-    assert.strictEqual(closed, 0, "a refused pane must never be closed");
+    assert.match(r.content[0].text, /Pi process is still running.*force=true/);
+  });
+
+  it("honors force on a done worker in both targeted and bulk cleanup", async t => {
+    const { h, closedPath } = cleanupHarness(t);
+    const bulk = await callTool(h, "cleanup_panes", { force: true, dry_run: true });
+    assert.deepEqual(bulk.details.closed, [pane]);
+    const targeted = await callTool(h, "cleanup_panes", { pane_id: pane, force: true });
+    assert.deepEqual(targeted.details.closed, [pane]);
+    assert.ok(existsSync(closedPath));
+  });
+
+  it("reports when a worker resumes work after preview and refuses the close", async t => {
+    const { h, statePath, closedPath } = cleanupHarness(t);
+    const preview = await callTool(h, "cleanup_panes", {
+      pane_id: pane,
+      force: true,
+      dry_run: true,
+    });
+    assert.deepEqual(preview.details.closed, [pane]);
+    assert.equal(existsSync(closedPath), false);
+    writeFileSync(statePath, "working");
+    const r = await callTool(h, "cleanup_panes", { pane_id: pane, force: true });
+    assert.strictEqual(r.details.ok, false);
+    assert.match(r.content[0].text, /Pi reports working/);
+    assert.equal(existsSync(closedPath), false);
+    const bulk = await callTool(h, "cleanup_panes", { force: true, dry_run: true });
+    assert.match(bulk.details.skip_reasons[pane], /Pi reports working/);
   });
 });
 

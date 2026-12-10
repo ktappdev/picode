@@ -453,9 +453,7 @@ export function registerLifecycle(pi: ExtensionAPI, store: PicodeStore, inbox: I
       }
     }
 
-    // The coordinator keeps the session's configured tools for direct work.
-    // Delegating implementation by default is a role rule, not a tool restriction.
-    const READ_ONLY_ROLES = new Set([
+    const READ_ONLY_WORKER_ROLES = new Set([
       "reviewer",
       "scout",
       "bug-hunter",
@@ -463,9 +461,11 @@ export function registerLifecycle(pi: ExtensionAPI, store: PicodeStore, inbox: I
       "runner",
       "visionary",
     ]);
-    if (READ_ONLY_ROLES.has(store.role)) {
-      const DENIED = new Set(["write", "edit", "picode_run"]);
-      pi.setActiveTools(pi.getActiveTools().filter(name => !DENIED.has(name)));
+    const readOnlyWorker = READ_ONLY_WORKER_ROLES.has(store.role);
+    if (store.role === "coordinator" || readOnlyWorker) {
+      const denied = new Set(["write", "edit"]);
+      if (readOnlyWorker) denied.add("picode_run");
+      pi.setActiveTools(pi.getActiveTools().filter(name => !denied.has(name)));
     }
     // Defer initial drain to next tick — calling the send API synchronously
     // from session_start deadlocks turn scheduling.

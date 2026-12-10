@@ -371,35 +371,36 @@ export class RexRuntime {
   closeOwnedPane(id: string, force = false) {
     const snap = this.snapshot();
     const pane = snap.panes.find(candidate => candidate.pane_id === id);
-    const tab = snap.tabs.find(candidate => candidate.tab_id === pane?.tab_id);
-    if (
-      !pane ||
-      !tab ||
-      !pane.owner ||
-      !pane.terminal_id ||
-      id === this.paneId ||
-      isProtectedTabLabel(tab.label)
-    ) {
-      throw new Error("Refusing to close a protected, unowned, or out-of-session Rex pane.");
-    }
-    if (!this.canClose(pane, force))
-      throw new Error("Refusing to close a live Rex pane (idle Pi workers require force=true).");
+    if (!pane) throw new Error("Pane is outside the current Rex session.");
+    const tab = snap.tabs.find(candidate => candidate.tab_id === pane.tab_id);
+    this.assertPaneClosable(pane, tab, force);
     rexCommand(this.args(["block", "close", id]));
     this.forget(id);
   }
 
-  canClose(pane: RexPane, force: boolean) {
-    if (pane.pane_id === this.paneId || !pane.owner || !pane.terminal_id) return false;
+  assertPaneClosable(pane: RexPane, tab: RexTab | undefined, force: boolean) {
+    if (!tab) throw new Error("Pane's tab is missing from the current Rex session.");
+    if (isProtectedTabLabel(tab.label)) throw new Error("Pane is in a protected Rex tab.");
+    if (pane.pane_id === this.paneId) throw new Error("Pane is the coordinator's current pane.");
+    if (!pane.owner) throw new Error("Pane is unmanaged by Picode.");
+    if (!pane.terminal_id) throw new Error("Pane is a non-terminal Rex block.");
+
     const program = this.process(pane.pane_id);
-    if (program.exited && program.pid === null) return true;
-    if (
-      !force ||
-      pane.owner.kind !== "worker" ||
-      !program.pid ||
-      program.foregroundPid !== program.pid
-    )
-      return false;
-    return ["idle", "done", "error"].includes(this.status(pane.pane_id, program.pid));
+    if (program.exited && program.pid === null) return;
+    if (!program.pid) throw new Error("Rex has no process ID or recorded exit for the pane.");
+    if (pane.owner.kind !== "worker") throw new Error("Pane's process must exit before cleanup.");
+    if (!force) {
+      throw new Error(
+        "The Pi process is still running. Use force=true for idle, done, or errored workers.",
+      );
+    }
+    if (program.foregroundPid !== program.pid) {
+      throw new Error("Rex could not verify Pi as the foreground process.");
+    }
+    const status = this.status(pane.pane_id, program.pid);
+    if (!["idle", "done", "error"].includes(status)) {
+      throw new Error(`Pi reports ${status}. Force cleanup requires idle, done, or error.`);
+    }
   }
 
   closeOwnedTab(id: string, force: boolean) {
@@ -409,11 +410,7 @@ export class RexRuntime {
       throw new Error("Refusing to close the coordinator tab, an unowned tab, or a protected tab.");
     }
     const panes = snap.panes.filter(pane => pane.tab_id === id);
-    if (panes.some(pane => !this.canClose(pane, force))) {
-      throw new Error(
-        "The tab contains an unowned or live pane (idle Pi workers require force=true).",
-      );
-    }
+    for (const pane of panes) this.assertPaneClosable(pane, tab, force);
     rexCommand(this.args(["window", "close", id]));
     for (const pane of panes) this.forget(pane.pane_id);
     this.forget(id);
