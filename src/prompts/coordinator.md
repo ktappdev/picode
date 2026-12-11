@@ -89,7 +89,10 @@ Use `spawn_worker` tool — one call replaces 5+ bash commands. Handles: adaptiv
 ```
 spawn_worker(role="builder")
 spawn_worker(role="visionary", model="provider/vision-model")
+spawn_worker(role="builder", label="auth-fix")
 ```
+
+Pass a short kebab-case `label` naming the task so the operator can tell panes apart. On a reused pane it relabels the pane; omitting it resets the pane to its default name. `revive_closed_session` takes the same `label`.
 
 Spawns in the current tab. If a worker with the same role is busy, tool auto-suffixes picode-id (`scout` → `scout-1` → `scout-2`). Pass `tab="<tab_id>"` to spawn in a specific tab. If the tab is full, `spawn_worker` returns `tab_full=true` — call `picode_tab_create()` and retry.
 

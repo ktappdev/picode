@@ -2,6 +2,16 @@
 
 All notable changes to picode are documented here. Format follows [Keep a Changelog](https://keepachangelog.com/).
 
+## [Unreleased]
+
+### Added
+
+- `spawn_worker` and `revive_closed_session` take an optional `label` (a short task name such as `auth-fix`). The pane is named `📬 <label> · <emoji> <picodeId>`; the picodeId stays last so pane scans and the coordinator-split guard still work. A reused pane is relabelled, or reset to the default name when no label is given.
+
+### Changed
+
+- `picode_run` panes are labelled `▶ <command>` (whitespace collapsed, truncated to 32 characters) instead of `picode-run`.
+
 ## [0.10.6] — 2026-12-10
 
 ### Changed

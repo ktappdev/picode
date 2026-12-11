@@ -55,3 +55,15 @@ export function roleEmoji(role: string | null | undefined): string {
   if (!role) return "👷";
   return ROLE_EMOJI[role] ?? "👷";
 }
+
+/** Rex pane name for a worker. The picodeId must stay the last word: pane
+ *  scans (`extractRole`, `isCoordinatorLabel`) read the role from it, and the
+ *  coordinator-split guard depends on that. A task label goes before it. */
+export function workerPaneName(
+  role: string | null | undefined,
+  picodeId: string,
+  label?: string,
+): string {
+  const badge = label ? `${label} ·` : "picode";
+  return `📬 ${badge} ${roleEmoji(role)} ${picodeId}`;
+}

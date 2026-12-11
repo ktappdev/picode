@@ -17,6 +17,8 @@ import {
   toolJson,
 } from "./shared";
 import type { PicodeStore } from "../core/types";
+import { validateLabel } from "./tab-create";
+import { detectWorkerRole, workerPaneName } from "../core/roles";
 import { getRexRuntime, isRexId, waitForRexWorker, type RexRuntime } from "../runtime/rex";
 
 /** Role name validation — prevents shell injection via params.role */
@@ -78,6 +80,8 @@ export function buildWorkerLaunchArgs(options: {
    *  revive_closed_session so the resumed session is told its context may be
    *  stale rather than silently trusting an old view of the tree. */
   revivedAt?: string;
+  /** Short task name for the pane; the worker applies it in its own startup rename. */
+  label?: string;
 }): string[] {
   const parts = ["pi"];
   if (options.model) parts.push("--model", options.model);
@@ -86,6 +90,7 @@ export function buildWorkerLaunchArgs(options: {
   if (thinking) parts.push("--thinking", thinking);
   if (options.sessionFile) parts.push("--session", options.sessionFile);
   if (options.revivedAt) parts.push("--picode-revived", options.revivedAt);
+  if (options.label) parts.push("--picode-label", options.label);
   parts.push("--picode-id", options.picodeId);
   return parts;
 }
@@ -428,11 +433,15 @@ async function spawnRexWorker(
     reuse?: boolean;
     model?: string;
     theme?: string;
+    label?: string;
   },
   signal?: AbortSignal,
 ) {
   const roleError = validateRole(params.role);
   if (roleError) return err(`invalid role: ${roleError}`);
+  const label = params.label?.trim() || undefined;
+  const labelError = label ? validateLabel(label) : null;
+  if (labelError) return err(`invalid label: ${labelError}`);
   try {
     const threads = await store.listPcodes();
     // No await between this snapshot and split: another tool call may have
@@ -468,11 +477,23 @@ async function spawnRexWorker(
             current.pid === live.pid &&
             ["idle", "done"].includes(rex.status(existing.pane_id, current.pid))
           ) {
+            // Always rename: a reused pane would otherwise keep its old task name.
+            let warning: string | undefined;
+            try {
+              rex.renameWorkerPane(
+                existing.pane_id,
+                workerPaneName(detectWorkerRole(params.role), params.role, label),
+              );
+            } catch (error) {
+              console.log("[pdbg] spawn.ts: reused pane rename failed", error);
+              warning = `Reused the pane but could not rename it: ${String(error)}`;
+            }
             return toolJson({
               ok: true,
               pane_id: existing.pane_id,
               reused: true,
               ...details,
+              ...(warning ? { warning } : {}),
               ...(paneCount >= 4 ? { tab_near_full: true, pane_count: paneCount } : {}),
             });
           }
@@ -493,7 +514,7 @@ async function spawnRexWorker(
       direction,
       rex.cwd,
       false,
-      buildWorkerLaunchArgs({ picodeId: id, role: id, model, theme }),
+      buildWorkerLaunchArgs({ picodeId: id, role: id, model, theme, label }),
       { kind: "worker", picodeId: id },
     );
     const warning = await waitForRexWorker(rex, newPaneId, store, id, signal);
@@ -546,6 +567,12 @@ export function registerSpawnTool(pi: ExtensionAPI, store: PicodeStore) {
         Type.Boolean({
           description:
             "If false, always create a new pane. Default: true (reuse existing idle/done pane if available).",
+        }),
+      ),
+      label: Type.Optional(
+        Type.String({
+          description:
+            "Short task name shown in the pane title, e.g. 'auth-fix' (a-z, 0-9, hyphen, underscore; max 32). Helps the operator tell panes apart. On a reused pane it relabels the pane; omitting it resets the default name.",
         }),
       ),
       tab: Type.Optional(

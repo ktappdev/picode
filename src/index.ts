@@ -34,6 +34,11 @@ export default function (pi: ExtensionAPI) {
     description:
       "Set by revive_closed_session to the ISO timestamp of this worker's last heartbeat before it stopped. Tells the resumed session its context may be stale.",
   });
+  pi.registerFlag("picode-label", {
+    type: "string",
+    description:
+      "Short task name set by spawn_worker/revive_closed_session; shown in this pane's Rex label.",
+  });
   pi.registerFlag("picode-journal", {
     type: "string",
     description:

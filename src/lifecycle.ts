@@ -16,7 +16,7 @@ import {
   sitrepSignature,
   type SitrepInputs,
 } from "./core/sitrep";
-import { roleEmoji } from "./core/roles";
+import { roleEmoji, workerPaneName } from "./core/roles";
 import { resolveQuietTui, setQuietTui } from "./core/quiet-tui";
 import { purgeStalePcodes, referencedPicodeIds } from "./tools/purge";
 import { execSync } from "node:child_process";
@@ -447,7 +447,14 @@ export function registerLifecycle(pi: ExtensionAPI, store: PicodeStore, inbox: I
     }
     if (rex) {
       try {
-        rex.renameSelf(`📬 picode ${roleEmoji(store.role)} ${store.picodeId}`);
+        const labelFlag = pi.getFlag("picode-label");
+        rex.renameSelf(
+          workerPaneName(
+            store.role,
+            store.picodeId,
+            typeof labelFlag === "string" && labelFlag ? labelFlag : undefined,
+          ),
+        );
       } catch (error) {
         console.log(`[picode] Failed to set Rex pane label: ${String(error)}`);
       }

@@ -55,7 +55,10 @@ import {
   solePaneInTab,
   resolveThinking,
   isCoordinatorLabel,
+  buildWorkerLaunchArgs,
 } from "../src/tools/spawn";
+import { workerPaneName } from "../src/core/roles";
+import { extractRole } from "../src/tools/shared";
 import {
   readThinkingConfig,
   thinkingConfigPaths,
@@ -4939,6 +4942,36 @@ describe("tools/spawn: coordinator pane label", () => {
     assert.strictEqual(isCoordinatorLabel("📬 picode 🔨 builder"), false);
     assert.strictEqual(isCoordinatorLabel("builder-1"), false);
     assert.strictEqual(isCoordinatorLabel(""), false);
+  });
+});
+
+describe("tools/spawn: task label", () => {
+  it("keeps the picodeId last so a labelled pane is still a worker, never the coordinator", () => {
+    const named = workerPaneName("builder", "builder-1", "auth-fix");
+    assert.strictEqual(named, "📬 auth-fix · 🔴 builder-1");
+    assert.strictEqual(workerPaneName("builder", "builder-1"), "📬 picode 🔴 builder-1");
+    assert.strictEqual(extractRole(named), "builder-1");
+    assert.strictEqual(isCoordinatorLabel(named), false);
+    // Even a label spelling "coordinator" cannot make a worker look like one.
+    assert.strictEqual(
+      isCoordinatorLabel(workerPaneName("builder", "builder", "coordinator")),
+      false,
+    );
+  });
+
+  it("rejects labels that could smuggle shell or flag text, and forwards valid ones", () => {
+    assert.ok(validateLabel("auth fix; rm -rf /"));
+    const args = buildWorkerLaunchArgs({
+      picodeId: "builder",
+      role: "builder",
+      model: null,
+      theme: null,
+      label: "auth-fix",
+    });
+    assert.deepStrictEqual(args.slice(args.indexOf("--picode-label"), -2), [
+      "--picode-label",
+      "auth-fix",
+    ]);
   });
 });
 

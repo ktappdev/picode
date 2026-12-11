@@ -8,6 +8,16 @@ import { getRexRuntime } from "../runtime/rex";
 const DEFAULT_TIMEOUT_MS = 60_000;
 /** Max lines of output to return in blocking mode. */
 const DEFAULT_TAIL_LINES = 50;
+const COMMAND_LABEL_MAX = 32;
+
+/** Pane label for a picode_run command: whitespace collapsed, truncated. */
+export function commandPaneLabel(command: string): string {
+  const text = command.replace(/\s+/g, " ").trim();
+  const clipped =
+    text.length > COMMAND_LABEL_MAX ? `${text.slice(0, COMMAND_LABEL_MAX - 1)}…` : text;
+  return `▶ ${clipped}`;
+}
+
 export function registerRunTool(pi: ExtensionAPI) {
   pi.registerTool({
     name: "picode_run",
@@ -97,9 +107,15 @@ export function registerRunTool(pi: ExtensionAPI) {
       let id: string | undefined;
       try {
         const started = Date.now();
-        id = rex.split(paneId, "down", cwd, focus, ["bash", "-c", params.command], {
-          kind: "command",
-        });
+        id = rex.split(
+          paneId,
+          "down",
+          cwd,
+          focus,
+          ["bash", "-c", params.command],
+          { kind: "command" },
+          commandPaneLabel(params.command),
+        );
         const base = { pane_id: id, command: params.command, cwd };
         if (!wait)
           return toolJson({

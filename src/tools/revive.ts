@@ -8,6 +8,7 @@ import { deriveAreaCached, headMovedSince } from "../core/worker-ledger";
 import { resolveModelForRole } from "../core/model-config";
 import { deadlineFromSeconds } from "../core/time";
 import type { Inbox } from "../inbox";
+import { validateLabel } from "./tab-create";
 import { err, quietCallRenderer, quietToolResult } from "./shared";
 import {
   buildWorkerLaunchArgs,
@@ -71,6 +72,12 @@ export function registerReviveTool(pi: ExtensionAPI, store: PicodeStore, inbox: 
       model: Type.Optional(
         Type.String({ description: "Optional model override for the revived worker." }),
       ),
+      label: Type.Optional(
+        Type.String({
+          description:
+            "Short task name shown in the pane title, e.g. 'auth-fix' (a-z, 0-9, hyphen, underscore; max 32). Omit for the default pane name.",
+        }),
+      ),
       tab: Type.Optional(
         Type.String({
           description:
@@ -98,6 +105,10 @@ export function registerReviveTool(pi: ExtensionAPI, store: PicodeStore, inbox: 
 
       const idError = validatePicodeId(params.picode_id);
       if (idError) return err(idError);
+
+      const label = params.label?.trim() || undefined;
+      const labelError = label ? validateLabel(label) : null;
+      if (labelError) return err(`invalid label: ${labelError}`);
 
       const picodeId = params.picode_id;
       if (picodeId === "coordinator") {
@@ -209,6 +220,7 @@ export function registerReviveTool(pi: ExtensionAPI, store: PicodeStore, inbox: 
         theme: resolveTheme(),
         sessionFile: state.sessionFile,
         revivedAt: state.lastSeen,
+        label,
       };
       let newPaneId: string;
       let launchWarning: string | undefined;

@@ -274,6 +274,24 @@ export class RexRuntime {
     rexCommand(this.args(["block", "rename", this.paneId, label]));
   }
 
+  /** Rename another worker's pane. Same guards as other mutations: a worker-owned
+   * terminal in this session, outside protected tabs, and never the caller's own pane. */
+  renameWorkerPane(id: string, label: string) {
+    const { panes, tabs } = this.snapshot();
+    const pane = panes.find(candidate => candidate.pane_id === id);
+    const tab = tabs.find(candidate => candidate.tab_id === pane?.tab_id);
+    if (
+      !pane?.terminal_id ||
+      pane.owner?.kind !== "worker" ||
+      !tab ||
+      isProtectedTabLabel(tab.label) ||
+      id === this.paneId
+    ) {
+      throw new Error("Pane is not a Picode worker pane in an accessible tab of this Rex session.");
+    }
+    rexCommand(this.args(["block", "rename", id, label]));
+  }
+
   createTab(label: string, cwd: string, focus: boolean) {
     this.snapshot();
     // A stopped placeholder, not a live shell that cleanup could accidentally kill.
@@ -308,6 +326,8 @@ export class RexRuntime {
     focus: boolean,
     command: string[],
     owner: Owner,
+    /** Initial pane label for non-worker panes (workers are labelled by id). */
+    label?: string,
   ) {
     const snapshot = this.snapshot();
     const pane = snapshot.panes.find(candidate => candidate.pane_id === anchor);
@@ -346,7 +366,7 @@ export class RexRuntime {
             ]
           : []),
         "--label",
-        owner.kind === "worker" ? owner.picodeId : "picode-run",
+        owner.kind === "worker" ? owner.picodeId : (label ?? "picode-run"),
       ]),
       "--",
       ...command,
