@@ -9,7 +9,7 @@
 - Picode-based multi-agent coordination (coordinator + worker roles)
 - Durable per-picode mailboxes with envelope message model
 - Explicit shared Markdown papercut journal with operator resolution
-- Hands-on coordinator for diagnosis, decisions, and verification, with builder-owned project edits
+- Team-first coordinator: specialist roles do the work they own (review, discovery, diagnosis, edits); the coordinator keeps direction, decisions, and verification. The designer designs and implements UI
 - Pluggable storage backends (local filesystem, Restate)
 - Per-project prompt overrides with global/project worker model configuration
 
@@ -252,7 +252,7 @@ The same isolation applies to `spawn_worker`, `cleanup_panes`, `picode_panes`, a
 
 - **No secrets in prompts** — system-prompt.ts is user-facing
 - **No shell injection** — sanitize any user input passed to bash commands
-- **Coordinator delegation is a role policy.** The coordinator assigns project edits to a builder. Its direct `edit` and `write` tools are filtered out. Shell and command tools support investigation, verification, and authorized operations under the coordinator prompt. Restricted worker roles retain their tool filters.
+- **Coordinator delegation is a role policy.** The coordinator leans on the role built for each kind of work, such as a reviewer for reviews or a scout for discovery, and assigns project edits to a designer for frontend UI or to a builder for everything else. Its direct `edit` and `write` tools are filtered out. Shell and command tools support investigation, verification, and authorized operations under the coordinator prompt. Restricted worker roles retain their tool filters.
 - **Picode IDs are user-controlled** — validate format, prevent directory traversal
 
 ## Extension Points
