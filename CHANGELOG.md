@@ -2,6 +2,14 @@
 
 All notable changes to picode are documented here. Format follows [Keep a Changelog](https://keepachangelog.com/).
 
+## [0.10.8] — 2026-12-12
+
+### Changed
+
+- The coordinator leans on the team. When a worker role fits the work, the coordinator assigns it to that role: reviewers audit finished diffs, scouts handle discovery, bug-hunters diagnose, and testers reproduce. It keeps direction, decisions, quick checks, and final verification. Non-trivial diffs go to a reviewer rather than a line-by-line audit by the coordinator. Trivial changes skip review. Changes to auth, security, the data layer, or public APIs are always reviewed.
+- The designer owns frontend UI from design through implementation instead of handing a spec to a builder. Each feature has one owner, chosen by its hard part. UI with thin glue stays with the designer. Real backend work, such as new endpoints, schema changes, auth, or business rules, goes to a builder. In that case the API contract is settled first, and the review names the point where the two sides meet.
+- README and AGENTS.md describe the team-first coordinator.
+
 ## [0.10.7] — 2026-12-11
 
 ### Added
