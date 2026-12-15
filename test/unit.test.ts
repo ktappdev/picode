@@ -31,6 +31,7 @@ import type {
   ExtensionAPI,
   ExtensionCommandContext,
   ExtensionContext,
+  MessageRenderOptions,
   Theme,
 } from "@earendil-works/pi-coding-agent";
 import { createPicodeStore } from "../src/state";
@@ -48,7 +49,11 @@ import {
   quietToolResult,
   tabLabelMap,
 } from "../src/tools/shared";
-import { envelopeMessageRenderer, systemMessageRenderer } from "../src/renderers";
+import {
+  envelopeMessageRenderer,
+  quietCodemodeResolver,
+  systemMessageRenderer,
+} from "../src/renderers";
 import { isQuietTui, resolveQuietTui, setQuietTui } from "../src/core/quiet-tui";
 import {
   countPanesInTab,
@@ -122,6 +127,12 @@ import {
 } from "../src/core/model-config";
 
 // --- harness -----------------------------------------------------------
+
+/** MessageRenderOptions carries outputPad plus keybinding hints in current
+ *  pi — the renderers under test only read `expanded`. */
+function messageOptions(expanded: boolean): MessageRenderOptions {
+  return { expanded, outputPad: 1, keyText: () => "", keyHint: () => "" };
+}
 
 type Call = { content: string; options?: { deliverAs?: string } };
 type Notify = { text: string; level?: string };
@@ -5310,7 +5321,7 @@ describe("operator screen: message renderers", () => {
   function renderEnvelope(content: string, details: unknown, expanded: boolean): string {
     const component = envelopeMessageRenderer(
       { customType: "picode-envelope", content, display: true, details } as never,
-      { expanded },
+      messageOptions(expanded),
       theme,
     );
     return component!.render(120).join("\n");
@@ -5354,7 +5365,7 @@ describe("operator screen: message renderers", () => {
   function renderSystem(content: string, expanded: boolean): string {
     const component = systemMessageRenderer(
       { customType: "picode-system", content, display: true, details: {} } as never,
-      { expanded },
+      messageOptions(expanded),
       theme,
     );
     return component!.render(120).join("\n");
@@ -5551,7 +5562,7 @@ describe("operator quiet: message renderers", () => {
   function envelope(content: string, details: unknown, expanded: boolean) {
     return envelopeMessageRenderer(
       { customType: "picode-envelope", content, display: true, details } as never,
-      { expanded },
+      messageOptions(expanded),
       theme,
     );
   }
@@ -5559,7 +5570,7 @@ describe("operator quiet: message renderers", () => {
   function system(content: string, expanded: boolean) {
     return systemMessageRenderer(
       { customType: "picode-system", content, display: true, details: {} } as never,
-      { expanded },
+      messageOptions(expanded),
       theme,
     );
   }
@@ -5656,6 +5667,85 @@ describe("operator quiet: tool call rows", () => {
       const tool = h.tools[name] as { renderCall?: unknown } | undefined;
       if (tool) assert.strictEqual(tool.renderCall, undefined, `${name} stays verbose`);
     }
+  });
+});
+
+describe("operator quiet: codemode tool rows", () => {
+  const theme = {
+    fg: (_k: string, s: string) => s,
+    bg: (_k: string, s: string) => s,
+    bold: (s: string) => s,
+  } as unknown as Theme;
+
+  // Stand-in for pi's own codemode renderers: loud/expanded must reach these.
+  const base = {
+    renderCall: () => ({ render: () => ["BASE-CALL"] }),
+    renderResult: () => ({ render: () => ["BASE-RESULT"] }),
+  };
+  type Drawable = { render(width: number): string[] };
+  function codemode(toolName = "codemode") {
+    return quietCodemodeResolver(toolName, () => base as never) as unknown as {
+      renderCall: (args: unknown, theme: Theme, context: unknown) => Drawable;
+      renderResult: (result: unknown, options: unknown, theme: Theme, context: unknown) => Drawable;
+    };
+  }
+
+  const result = {
+    content: [{ type: "text", text: "Script completed\nsecret output text" }],
+    details: {
+      calls: [
+        { name: "picode_send", status: "ok" },
+        { name: "bash", status: "ok" },
+      ],
+    },
+  };
+  const collapsed = { expanded: false, isPartial: false, durationMs: 240, isError: false };
+
+  it("quiet + collapsed collapses the script and calls into one summary line", () => {
+    setQuietTui(true);
+    const r = codemode();
+    assert.strictEqual(r.renderCall({}, theme, collapsed).render(120).join("\n"), "");
+    const line = r.renderResult(result, collapsed, theme, collapsed).render(120).join("\n");
+    assert.match(line, /codemode/);
+    assert.match(line, /picode_send, bash/);
+    assert.match(line, /240ms/);
+    assert.doesNotMatch(line, /secret output text/, "collapsed quiet hides the script output");
+  });
+
+  it("quiet keeps a failure visible and names what failed", () => {
+    setQuietTui(true);
+    const failed = {
+      content: [{ type: "text", text: "Script failed" }],
+      details: { calls: [{ name: "bash", status: "error" }] },
+    };
+    const draw = { expanded: false, isPartial: false, durationMs: 1200, isError: true };
+    const line = codemode().renderResult(failed, draw, theme, draw).render(120).join("\n");
+    assert.match(line, /✗/);
+    assert.match(line, /bash failed/);
+  });
+
+  it("quiet + expanded hands the row back to pi's own renderers", () => {
+    setQuietTui(true);
+    const r = codemode();
+    const expanded = { expanded: true, isPartial: false, durationMs: 1 };
+    assert.match(r.renderCall({}, theme, expanded).render(120).join("\n"), /BASE-CALL/);
+    assert.match(
+      r.renderResult(result, expanded, theme, expanded).render(120).join("\n"),
+      /BASE-RESULT/,
+    );
+  });
+
+  it("loud, and every other tool, stay untouched", () => {
+    setQuietTui(false);
+    const loud = codemode()
+      .renderResult(result, collapsed, theme, collapsed)
+      .render(120)
+      .join("\n");
+    assert.match(loud, /BASE-RESULT/);
+    assert.strictEqual(
+      quietCodemodeResolver("bash", () => base as never),
+      base,
+    );
   });
 });
 

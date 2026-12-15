@@ -4,7 +4,7 @@ import { createInbox } from "./inbox";
 import { registerLifecycle } from "./lifecycle";
 import { registerTools } from "./tools/index";
 import { registerCommands } from "./commands";
-import { envelopeMessageRenderer, systemMessageRenderer } from "./renderers";
+import { envelopeMessageRenderer, quietCodemodeResolver, systemMessageRenderer } from "./renderers";
 import { createConfiguredAdapter } from "./adapter/registry";
 
 /** Extension entry point: register the CLI flags, build the configured
@@ -76,4 +76,10 @@ export default function (pi: ExtensionAPI) {
   pi.registerMessageRenderer("picode-envelope", envelopeMessageRenderer);
   pi.registerMessageRenderer("picode-system", systemMessageRenderer);
   pi.registerMessageRenderer("picode-owed-reminder", systemMessageRenderer);
+
+  // Quiet also covers pi's codemode rows, which are the bulk of a coordinator's
+  // screen (the whole script plus every nested call). Registered only when pi
+  // exposes the hook (pi ≥1.0.1) — on an older host quiet simply leaves
+  // codemode loud, exactly as before.
+  if (typeof pi.registerToolRenderer === "function") pi.registerToolRenderer(quietCodemodeResolver);
 }

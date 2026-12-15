@@ -144,7 +144,7 @@ Messages show up as `[<kind> from <sender> #<id>]`. The kind (request, reply, re
 | `/picode-journal`          | View papercuts and mark issues solved.               |
 | `/picode-quiet`            | Toggle the quiet operator screen (display only).     |
 
-`/picode-quiet` hides picode's traffic rows — envelope batches, system prompts, and quiet-tool call rows — without changing behavior: messages, obligations, journal, status, and the model's context are untouched. Steered (⚠) and interrupt (⛔) envelopes stay visible, and expanding any row still shows it. Usage: `/picode-quiet [on | off | status] [--project]`. The saved setting resolves `PICODE_QUIET_TUI=1|0` env → project `<git-root>/.picode/quiet-tui.json` → global `~/.pi/agent/.picode/quiet-tui.json` → loud (default).
+`/picode-quiet` hides picode's traffic rows — envelope batches, system prompts, quiet-tool call rows, and codemode rows (one summary line: calls + duration) — without changing behavior: messages, obligations, journal, status, and the model's context are untouched. Steered (⚠) and interrupt (⛔) envelopes stay visible, a failed codemode row keeps its line and names what failed, and expanding any row still shows it. Usage: `/picode-quiet [on | off | status] [--project]`. The saved setting resolves `PICODE_QUIET_TUI=1|0` env → project `<git-root>/.picode/quiet-tui.json` → global `~/.pi/agent/.picode/quiet-tui.json` → loud (default).
 
 ## Worker roles
 
