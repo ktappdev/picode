@@ -2,6 +2,12 @@
 
 All notable changes to picode are documented here. Format follows [Keep a Changelog](https://keepachangelog.com/).
 
+## [0.10.9] — 2026-12-15
+
+### Changed
+
+- `/picode-quiet` also collapses pi's `codemode` rows to one summary line (nested call names + duration) instead of the full script, call list, and output preview. A failed script keeps its line and names the failing call; expanding the row still shows pi's full view. Requires pi ≥1.0.1 for the tool-renderer hook — on an older host quiet leaves codemode rows loud.
+
 ## [0.10.8] — 2026-12-12
 
 ### Changed
