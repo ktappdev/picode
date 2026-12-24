@@ -2,6 +2,16 @@
 
 All notable changes to picode are documented here. Format follows [Keep a Changelog](https://keepachangelog.com/).
 
+## [0.10.10] — 2026-12-24
+
+### Fixed
+
+- Worker and runner progress reports are plain notes. Sending one with `re=<id>` settled the coordinator's request before the final report.
+- `picode_status` shows the request text under each owed reply (kept up to 4000 characters, with a truncation note), so a queued request can be read before replying. Records written by older versions still show their summary.
+- The "no owed reply matches re" warning says the message was still sent.
+- `picode_tab_close` on a tab that is already gone says so, and the coordinator-tab, protected-tab and unowned-tab refusals are reported separately.
+- The coordinator dispatches reviews and worktree scans only after the writer's task has settled, against a fixed commit range or diff.
+
 ## [0.10.9] — 2026-12-15
 
 ### Changed
