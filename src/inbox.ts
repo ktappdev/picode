@@ -1,6 +1,11 @@
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import type { PicodeStore, Envelope, Urgency } from "./core/types";
-import { STALE_MS, DEFAULT_OBLIGATION_DEADLINE_MS, SETTLED_RING_MAX } from "./core/types";
+import {
+  STALE_MS,
+  DEFAULT_OBLIGATION_DEADLINE_MS,
+  SETTLED_RING_MAX,
+  OWED_BODY_MAX_CHARS,
+} from "./core/types";
 import { mintEnvelopeId, sameEnvelopeId } from "./core/ids";
 import { armInterruptPreempt } from "./core/interrupt";
 import { nowIso } from "./core/time";
@@ -30,6 +35,11 @@ export const COMPACTION_HOLD_MAX_MS = 180_000;
 export interface Injection {
   text: string;
   urgency: Urgency;
+}
+
+function capOwedBody(body: string): string {
+  if (body.length <= OWED_BODY_MAX_CHARS) return body;
+  return `${body.slice(0, OWED_BODY_MAX_CHARS)}\n[truncated: ${body.length - OWED_BODY_MAX_CHARS} more characters not kept]`;
 }
 
 /** A coalesced heartbeat batch: parts gathered from the drain and deadline
@@ -465,6 +475,7 @@ export function createInbox(store: PicodeStore, pi: ExtensionAPI): Inbox {
           id: msg.id,
           from: msg.from,
           summary: msg.body.slice(0, 80),
+          body: capOwedBody(msg.body),
           receivedAt: msg.sentAt,
         });
       }

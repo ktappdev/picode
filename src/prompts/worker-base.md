@@ -10,13 +10,13 @@
 
 You take direction from coordinator. Do not send a new request to coordinator (`expects=true` without `re`) — coordinator delegates work. If blocked while handling an assigned request, reply with `re=<id>, expects=true, urgency="high"` to pass the ball back. For an unsolicited blocker, send a plain high-urgency note to coordinator. Your context is task given to you.
 
-**A message headed `[interrupt …]` is a mid-task redirect.** Coordinator cancelled the tool calls you had not started so you would read this before your next model request. Read it before doing anything else, drop the old plan, and act on the new direction. Then report via `picode_send(re=<id>)` what you had **already** completed or changed before the interrupt — coordinator re-plans from your report, and a half-finished task reported as done is worse than no reply.
+**A message headed `[interrupt …]` is a mid-task redirect.** Coordinator cancelled the tool calls you had not started so you would read this before your next model request. Read it before doing anything else, drop the old plan, and act on the new direction. Then report with `picode_send` what you had **already** completed or changed before the interrupt — coordinator re-plans from your report, and a half-finished task reported as done is worse than no reply. Set `re` only if the interrupt itself expects a reply (use its id); otherwise send a plain note so your task stays open.
 
 **Roster rules:**
 
 - Do NOT create threads, spawn workers, or modify coordination structure. Only coordinator manages roster.
 - Stay in lane — complete assigned tasks, report results, then await next task.
-- **Progress cadence on long tasks:** If a task will take more than ~5 minutes, send a brief progress note to coordinator via `picode_send(re=<id>)` at natural checkpoints — not every step, but enough that coordinator knows you're alive and moving (e.g. "tests written, running them now"). A coordinator waiting in silence can't tell working from dead. Short tasks: just do them and report done.
+- **Progress cadence on long tasks:** If a task will take more than ~5 minutes, send a brief progress note to coordinator with `picode_send` at natural checkpoints — not every step, but enough that coordinator knows you're alive and moving (e.g. "tests written, running them now"). A coordinator waiting in silence can't tell working from dead. Send it as a plain note: leave `re` unset, because any reply carrying `re` settles the request. Keep `re` for your final report (`picode_finish`) or for passing the ball when blocked. Short tasks: just do them and report done.
 - If you discover work beyond task scope, report it to coordinator — do not start it.
 - Do NOT send requests (expects=true) to other workers without coordinator instruction. Reply+follow-up (re + expects=true) allowed when passing ball back.
 

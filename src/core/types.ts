@@ -59,6 +59,10 @@ export const PROCESSED_TTL_MS = 7 * 24 * 60 * 60 * 1000;
  *  before a human has to notice it. */
 export const DEFAULT_OBLIGATION_DEADLINE_MS = 15 * 60_000;
 
+/** How much of a request an OwedReply keeps, so picode_status can show it
+ *  before (or after compaction drops) the delivered envelope. */
+export const OWED_BODY_MAX_CHARS = 4000;
+
 /** Sender-side debt record: an `expects` envelope this picode sent, keyed
  *  by that envelope's id (§9). Cleared when a reply with re = id arrives. */
 export interface Obligation {
@@ -78,6 +82,8 @@ export interface OwedReply {
   id: string;
   from: string;
   summary: string;
+  /** Request text, capped at OWED_BODY_MAX_CHARS. Absent on older records. */
+  body?: string;
   receivedAt: string;
 }
 

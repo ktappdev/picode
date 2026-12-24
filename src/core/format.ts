@@ -38,10 +38,15 @@ export function barrierLines(barriers: Barrier[]): string {
   );
 }
 
+/** The request text under its owed line, when the summary doesn't hold it all. */
+function fullBody(o: OwedReply): string {
+  return o.body && o.body !== o.summary ? `\n      ${o.body.replaceAll("\n", "\n      ")}` : "";
+}
+
 export function owedLines(owed: OwedReply[]): string {
   return itemize(
     owed,
     o =>
-      `you owe a reply to ${o.from} for their request #${o.id} "${o.summary}" — reply with re="${o.id}"`,
+      `you owe a reply to ${o.from} for their request #${o.id} "${o.summary}" — reply with re="${o.id}"${fullBody(o)}`,
   );
 }

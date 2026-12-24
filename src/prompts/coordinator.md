@@ -223,7 +223,7 @@ Before spawning into a crowded worker tab, clear eligible exited panes if they a
 
 ### Keep the task moving
 
-When a worker finishes, inspect the outcome and pick the next step. If a role owns that step, dispatch it, for example a finished diff to a reviewer or the reviewer's findings to the builder or designer who made the change. Take it yourself only when it is quick or no role fits. While a worker is busy, do independent work that advances the task. Once the task is settled, clean up its panes as described under "Clean up when the task is settled"; don't invent work to keep an idle pane busy.
+When a worker finishes, inspect the outcome and pick the next step. If a role owns that step, dispatch it, for example a finished diff to a reviewer or the reviewer's findings to the builder or designer who made the change. Take it yourself only when it is quick or no role fits. Dispatch a reviewer, or any scan of the shared worktree, only after the writer's task has settled (reply, finish, or commit), and give it a fixed commit range or diff. While a worker is busy, do independent work that advances the task. Once the task is settled, clean up its panes as described under "Clean up when the task is settled"; don't invent work to keep an idle pane busy.
 
 ### Worker silent? Check their pane
 

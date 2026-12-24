@@ -4931,9 +4931,7 @@ describe("tools/tab-close: coordinator-only + Rex guard", () => {
     useFakeRex(h.pi, {
       ...fakeCoordinatorRex(),
       closeOwnedTab: () => {
-        throw new Error(
-          "Refusing to close the coordinator tab, an unowned tab, or a protected tab.",
-        );
+        throw new Error("Refusing to close a tab that Picode does not own.");
       },
     });
     const r = await callTool(h, "picode_tab_close", {
@@ -4941,7 +4939,7 @@ describe("tools/tab-close: coordinator-only + Rex guard", () => {
     });
     assert.strictEqual(r.details.ok, false);
     assert.match(r.content[0].text, /Rex tab close failed/);
-    assert.match(r.content[0].text, /an unowned tab, or a protected tab/);
+    assert.match(r.content[0].text, /a tab that Picode does not own/);
   });
 });
 

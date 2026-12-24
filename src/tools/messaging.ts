@@ -173,7 +173,7 @@ export function registerMessagingTools(pi: ExtensionAPI, store: PicodeStore, inb
         const owedMatch = store.owed.find(o => sameEnvelopeId(o.id, reId));
         if (!owedMatch) {
           warnings.push(
-            `Warning: no owed reply matches re "${reId}" — check picode_status before sending, in case this reply is misdirected or stale.`,
+            `Warning: the message was still sent, but no owed reply matches re "${reId}". re only correlates a reply to a request you received; check picode_status if you meant to answer one.`,
           );
         } else if (!targets.includes(owedMatch.from)) {
           warnings.push(

@@ -426,9 +426,12 @@ export class RexRuntime {
   closeOwnedTab(id: string, force: boolean) {
     const snap = this.snapshot();
     const tab = snap.tabs.find(candidate => candidate.tab_id === id);
-    if (!tab?.managed || snap.current.tab_id === id || isProtectedTabLabel(tab.label)) {
-      throw new Error("Refusing to close the coordinator tab, an unowned tab, or a protected tab.");
+    if (!tab) {
+      throw new Error("Tab is already closed or not in this Rex session. Nothing to close.");
     }
+    if (snap.current.tab_id === id) throw new Error("Refusing to close the coordinator's tab.");
+    if (isProtectedTabLabel(tab.label)) throw new Error("Refusing to close a protected tab.");
+    if (!tab.managed) throw new Error("Refusing to close a tab that Picode does not own.");
     const panes = snap.panes.filter(pane => pane.tab_id === id);
     for (const pane of panes) this.assertPaneClosable(pane, tab, force);
     rexCommand(this.args(["window", "close", id]));
