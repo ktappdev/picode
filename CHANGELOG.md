@@ -2,6 +2,12 @@
 
 All notable changes to picode are documented here. Format follows [Keep a Changelog](https://keepachangelog.com/).
 
+## [0.10.11] — 2026-12-30
+
+### Changed
+
+- The coordinator treats a brief handed off from the operator's helper Pi session as the operator's own request, limited to the brief's `Scope:` line, without questioning its origin or asking for approval again.
+
 ## [0.10.10] — 2026-12-24
 
 ### Fixed
